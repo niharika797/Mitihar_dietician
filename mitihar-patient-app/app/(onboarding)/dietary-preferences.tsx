@@ -53,6 +53,7 @@ export default function DietaryPreferencesScreen() {
               return (
                 <Pressable 
                   key={dt.key} 
+                  accessibilityRole="radio" accessibilityState={{ checked: sel }}
                   onPress={() => {
                     setDietType(dt.key);
                     if (dt.key !== "Non-Vegetarian") setNonvegMealsPerWeek(0);
@@ -78,6 +79,8 @@ export default function DietaryPreferencesScreen() {
                 return (
                   <Pressable 
                     key={num} 
+                    accessibilityRole="radio" accessibilityState={{ checked: sel }}
+                    accessibilityLabel={`${num === 5 ? "5 or more" : num} non-vegetarian meals a week`}
                     onPress={() => setNonvegMealsPerWeek(num)} 
                     style={[s.numBtn, sel && s.numBtnSel]}
                   >
@@ -98,7 +101,7 @@ export default function DietaryPreferencesScreen() {
             {REGIONS.map(r => {
               const sel = region === r.key;
               return (
-                <Pressable key={r.key} onPress={() => setRegion(r.key)} style={[s.regionBtn, sel && s.regionBtnSel]}>
+                <Pressable key={r.key} accessibilityRole="radio" accessibilityState={{ checked: sel }} accessibilityLabel={r.label} onPress={() => setRegion(r.key)} style={[s.regionBtn, sel && s.regionBtnSel]}>
                   <Text style={s.regionEmoji}>{r.emoji}</Text>
                   <Text style={[s.regionText, sel && s.regionTextSel]}>{r.label}</Text>
                 </Pressable>
@@ -114,12 +117,12 @@ export default function DietaryPreferencesScreen() {
             {DAYS.map(d => {
               const sel = fastingDays.includes(d);
               return (
-                <Pressable key={d} onPress={() => toggleDay(d)} style={[s.dayBtn, sel && s.dayBtnSel]}>
+                <Pressable key={d} accessibilityRole="checkbox" accessibilityState={{ checked: sel }} accessibilityLabel={d} onPress={() => toggleDay(d)} style={[s.dayBtn, sel && s.dayBtnSel]}>
                   <Text style={[s.dayText, sel && s.dayTextSel]}>{d[0]}</Text>
                 </Pressable>
               );
             })}
-            <Pressable onPress={() => setFastingDays([])} style={[s.noneDay, fastingDays.length === 0 && s.noneDaySel]}>
+            <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: fastingDays.length === 0 }} accessibilityLabel="No fasting days" onPress={() => setFastingDays([])} style={[s.noneDay, fastingDays.length === 0 && s.noneDaySel]}>
               <Text style={s.noneDayText}>None</Text>
             </Pressable>
           </View>

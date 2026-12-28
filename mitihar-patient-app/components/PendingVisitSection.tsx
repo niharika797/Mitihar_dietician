@@ -73,6 +73,7 @@ export default function PendingVisitSection() {
 
             <View style={s.actions}>
               <Pressable
+                accessibilityRole="button" accessibilityLabel="Yes, this visit happened"
                 onPress={() => respond.mutate({ id: v.id, action: "approve" })}
                 disabled={busy}
                 style={[s.approveBtn, busy && s.btnDisabled]}
@@ -83,6 +84,7 @@ export default function PendingVisitSection() {
               </Pressable>
 
               <Pressable
+                accessibilityRole="button" accessibilityLabel="No, this visit did not happen"
                 onPress={() => respond.mutate({ id: v.id, action: "reject" })}
                 disabled={busy}
                 style={[s.rejectBtn, busy && s.btnDisabled]}
