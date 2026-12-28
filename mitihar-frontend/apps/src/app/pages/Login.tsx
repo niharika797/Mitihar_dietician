@@ -119,6 +119,7 @@ export function Login() {
           commitLogin(result, role);
           navigate(role === 'doctor' ? '/doctor/overview' : '/admin/overview');
         },
+        onError: () => setOtpValue(''),
       },
     );
   };
@@ -138,6 +139,7 @@ export function Login() {
                 role === 'doctor' ? '/doctor/overview' : '/admin/overview',
               );
             },
+            onError: () => setOtpValue(''),
           },
         );
       }, 120);

@@ -31,7 +31,7 @@ from ..models.db_models import (
 )
 from ..services.audit_service import log_action
 from ..services.diet_plan_service import DietPlanService, PlanGenerationError, build_user_data
-from ..services.dish_safety import dish_conflicts, label_problem, suggest_allergens, unsafe_for_plan
+from ..services.dish_safety import dish_conflicts, label_problem, suggest_allergens, unmatched_allergies, unsafe_for_plan
 from ..services.dish_service import get_assignable_dish, normalize_dish_name, save_doctor_recipe
 from ..services.weekly_summary_service import compute_weekly_summary
 from ..services.notification_service import notify_weekly_plan_approved, notify_visit_flagged
@@ -682,7 +682,7 @@ async def get_weekly_plan(
     patient does have an active plan, just not in the v2 shape.
     """
     did = _doctor_id(request)
-    await _get_patient_for_doctor(patient_id, did, session)
+    pat = await _get_patient_for_doctor(patient_id, did, session)
 
     rec_result = await session.execute(
         select(Recommendation)
@@ -726,6 +726,7 @@ async def get_weekly_plan(
         "approval_status": rec.approval_status,
         "week_start": rec.week_start_date,
         "plan": plan,
+        "unmatched_allergies": await unmatched_allergies(session, pat),
     }
 
 

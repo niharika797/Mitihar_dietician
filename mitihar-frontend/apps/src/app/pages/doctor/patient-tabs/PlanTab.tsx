@@ -545,6 +545,13 @@ export function PlanTab({ patientId, patientName, patientDietType }: PlanTabProp
         </button>
       )}
 
+      {!!weeklyPlan.unmatched_allergies?.length && (
+        <p role="alert" className="mb-4 px-4 py-3 rounded-lg bg-amber-50 border border-amber-500/30 text-sm text-amber-700">
+          Not filtered for: <strong>{weeklyPlan.unmatched_allergies.join(', ')}</strong>. No dish or ingredient uses this name.
+          If it is another word for a food, check this plan yourself before approving it.
+        </p>
+      )}
+
       <div className="mb-4 flex items-center justify-between gap-3">
         {weeklyPlan.approval_status === 'draft' ? (
           <Button

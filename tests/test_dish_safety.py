@@ -4,7 +4,7 @@ Every name here is a real ingredient or dish from the recipe data that a simple 
 """
 import pytest
 
-from app.services.dish_safety import UNKNOWN, _allergy_conflicts, label_problem, matches, restrictions, suggest_allergens
+from app.services.dish_safety import _RX, UNKNOWN, _allergy_conflicts, label_problem, matches, restrictions, suggest_allergens
 
 APP_CHOICES = ["Dairy / Lactose", "Gluten / Wheat", "Tree Nuts", "Shellfish / Fish", "Eggs", "Soy", "Peanuts"]
 
@@ -44,6 +44,24 @@ def test_names(choice, blocked, allowed):
 ])
 def test_typed_allergies(typed, name):
     assert matches(restrictions([typed]), name)
+
+
+@pytest.mark.parametrize("group, words", [
+    ("dairy", "dairy;Dairy products;allergic to dairy;milk;lactose intolerant;casein;whey"),
+    ("gluten", "gluten;wheat;celiac disease;coeliac disease"),
+    ("tree nuts", "nuts;tree nuts;treenuts;tree-nuts;cashew nut;dry fruits"),
+    ("peanuts", "nuts;peanut;groundnuts;moongfali"),
+    ("fish", "fish;fishes;seafood;sea food;shell fish;crustaceans;molluscs;prawns;non-veg"),
+    ("eggs", "egg;egg white;non veg"),
+    ("soy", "soy;soya;soyabean;soy products"),
+    ("mustard", "mustard seeds;mustard oil"),
+    ("sesame", "sesame seeds;til"),
+    ("legumes", "legumes;pulses"),
+])
+def test_everyday_words_reach_the_whole_group(group, words):
+    # Compare the pattern too: an unknown word becomes its own entry, so "dairy" would pass on the name alone.
+    want = _RX.get(group) or restrictions([group])[group]
+    assert [w for w in words.split(";") if restrictions([w]).get(group) != want] == []
 
 
 def test_celiac_condition_blocks_gluten():

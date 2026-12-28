@@ -24,6 +24,7 @@ research pass; the code catches everything the research found.
 | Peanut and tree nuts | Separate choices | Many people react to both, but not all. Typing "nuts" blocks both. |
 | Mayonnaise | Blocks for egg, but does not make a dish non-vegetarian | Indian mayo is often eggless; the data does not say. |
 | Fish and shellfish | One choice, blocks both | The app offers one combined choice. |
+| A typed word nothing in the data mentions | The doctor sees a notice on the plan | Catches spellings and names the list does not know. |
 | Mustard, sesame, chickpea | Only if typed | Not choices in the app. Mustard alone removes about 39% of dishes. |
 
 ## Words that mean something else in this recipe data

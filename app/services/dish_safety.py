@@ -105,8 +105,13 @@ _LABELS = {
 }
 # Typed words that name a whole group. "nuts" alone is unclear, so it means both kinds.
 _GROUP_WORDS = {
-    "celiac": ("gluten",), "coeliac": ("gluten",), "nut": ("tree nuts", "peanuts"), "nuts": ("tree nuts", "peanuts"),
-    "tree nut": ("tree nuts",), "red meat": ("meat",), "meat": ("meat",),
+    **dict.fromkeys(("dairy", "diary", "casein", "whey"), ("dairy",)),
+    **dict.fromkeys(("celiac", "coeliac", "glutin"), ("gluten",)),
+    **dict.fromkeys(("fishes", "sea food", "sea foods", "crustacean", "crustaceans", "mollusc", "molluscs", "mollusk", "mollusks"),
+                    ("fish",)),
+    **dict.fromkeys(("non veg", "non-veg", "nonveg", "non vegetarian", "non-vegetarian"), ("meat", "fish", "eggs")),
+    "moongfali": ("peanuts",), "nut": ("tree nuts", "peanuts"), "nuts": ("tree nuts", "peanuts"),
+    "tree nut": ("tree nuts",), "treenut": ("tree nuts",), "treenuts": ("tree nuts",), "red meat": ("meat",), "meat": ("meat",),
 }
 # Other foods people type, with the names the recipe data uses for them.
 _SYNONYMS = {
@@ -131,10 +136,15 @@ _SYNONYMS = {
     "jackfruit": "jackfruit|kathal",
     "citrus": "lemons?|limes?|oranges?|citrus",
     "strawberry": "strawberr(?:y|ies)|starwberry",
+    "beans": "(?:kidney )?beans?|rajma|lobia|cowpeas?|black ?eyed peas?",
+    # Last on purpose: a narrower entry above wins for "dal" or "peas".
+    "legumes": "legumes?|pulses?|lentils?|dals?|daal|masoor|toor|tur|arhar|moong|mung|urad|gram|sambar|sambhar|chickpeas?|besan|chana|"
+               "channa|chole|kabuli|beans?|rajma|lobia|cowpeas?|peas?|matar",
 }
 _NONE = {"", "none", "no", "nil", "na", "n", "nothing", "nope", "-"}
 _FILLER = re.compile(
-    r"\b(?:allerg(?:y|ies|ic)|intoleran(?:t|ce)|to|products?|items?|all|any|raw|every|kinds?|types?|of|i|am|have|an|a|known)\b", re.I)
+    r"\b(?:allerg(?:y|ies|ic)|intoleran(?:t|ce)|to|products?|items?|all|any|raw|every|kinds?|types?|of|i|am|have|an|a|known|diseases?)\b", re.I)
+_TAIL = re.compile(r" (?:seeds?|oils?|fruits?|powder)$")      # "mustard oil" means mustard
 
 # Shown name -> pattern pair. A name outside ALLERGEN_GROUPS is a food the patient typed.
 Restrictions = dict[str, _Rx]
@@ -154,8 +164,11 @@ def restrictions(allergies: Iterable[str] | None, conditions: Iterable[str] | No
             word = " ".join(_FILLER.sub(" ", part).split()).strip(" .()")
             if word in _NONE:
                 continue
-            if key := next((k for k, rx in _SYNONYMS.items() if re.fullmatch(rx, word)), None):
+            short = _TAIL.sub("", word)
+            if key := next((k for k, rx in _SYNONYMS.items() if re.fullmatch(rx, word) or re.fullmatch(rx, short)), None):
                 out[key] = (re.compile(rf"\b(?:{_SYNONYMS[key]})\b", re.I), None)
+                if key == "legumes":      # soy and peanuts are legumes too, but have their own lists
+                    out.update({g: _RX[g] for g in ("soy", "peanuts")})
             elif groups := _GROUP_WORDS.get(word) or tuple(g for g in ALLERGEN_GROUPS if _hits(_RX[g], word)):
                 out.update({g: _RX[g] for g in groups})
             else:
@@ -225,6 +238,15 @@ def _allergy_conflicts(res: Restrictions, name: str, ingredients: list[str], dec
     if not ingredients and (declared is None or set(res) - set(ALLERGEN_GROUPS)):
         found = found or {UNKNOWN}
     return sorted(found)
+
+
+async def unmatched_allergies(session: AsyncSession, patient: Any) -> list[str]:
+    """Typed allergies that no dish or ingredient mentions: a food we don't use, or a word we don't understand."""
+    typed = {n: rx for n, rx in restrictions(patient.food_allergies).items() if n not in _GROUPS and n not in _SYNONYMS}
+    if not typed:
+        return []
+    names = {t for d in (await dish_contents(session, None)).values() for t in (d["name"], *d["ingredients"])}
+    return sorted(n for n, rx in typed.items() if not any(_hits(rx, t) for t in names))
 
 
 async def unsafe_for_plan(session: AsyncSession, user_data: Mapping[str, Any]) -> set[int]:

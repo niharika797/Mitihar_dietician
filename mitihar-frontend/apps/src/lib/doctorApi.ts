@@ -277,6 +277,8 @@ export interface WeeklyPlanResponse {
   week_start: string;
   combos_available: boolean;
   plan: Record<string, Record<string, ComboEntry[]>>;
+  /** Typed allergies that no dish or ingredient mentions, so nothing was filtered for them. */
+  unmatched_allergies?: string[];
 }
 
 export interface WeeklySummaryDay {
