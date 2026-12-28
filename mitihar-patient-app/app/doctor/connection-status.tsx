@@ -1,6 +1,18 @@
-import React, { useRef, useEffect } from "react";
-import { View, Text, Pressable, StyleSheet, ScrollView } from "react-native";
-import Animated, { useSharedValue, useAnimatedStyle, withSpring } from "react-native-reanimated";
+import React, { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useRouter } from "expo-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronRight, Copy, KeyRound, Search } from "../../lib/icons";
+import { QUERY_KEYS } from "../../lib/queryKeys";
+import { getMyProfile, getMyVisit } from "../../services/profile";
+import { useAuthStore } from "../../store/useAuthStore";
+import { ErrorState, useToast } from "../../components/shared";
+import { BackHeader, t } from "../../components/TealTop";
+import { r } from "../../components/MealRow";
+import { HeroMessage } from "../../components/NextMealHero";
+import { doctorPlace, doctorRecord, longDate, useDoctor, useDoctorRequest } from "../../components/doctorConnection";
+import { colors } from "../../constants/theme";
+
 // @react-native-clipboard/clipboard requires a native build; not available in Expo Go.
 // Lazy-require with fallback so the module loads in both environments.
 let Clipboard: { setString: (text: string) => void } | null = null;
@@ -9,255 +21,188 @@ try {
 } catch {
   Clipboard = null;
 }
-import { useRouter } from "expo-router";
-import { ChevronLeft, Copy, CheckCircle2 } from "lucide-react-native";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { QUERY_KEYS } from "../../lib/queryKeys";
-import { getRequestStatus, getMyVisit } from "../../services/profile";
-import { useAuthStore } from "../../store/useAuthStore";
-import { getMyProfile } from "../../services/profile";
-import { useToast } from "../../components/shared";
-
-type SubStatus = "active" | "pending" | "none";
-
-const CONFIG: Record<SubStatus, {
-  emoji: string; title: string; color: string; bg: string; border: string;
-  subtitle: (name?: string) => string; body: string;
-  badge: { text: string; bg: string; color: string } | null;
-}> = {
-  active: {
-    emoji: "✅", title: "Connected!", color: "#1E7C45", bg: "#F0FDF4", border: "#DCFCE7",
-    subtitle: (name) => `You are connected to ${name ?? "your doctor"}`,
-    body: "Your doctor has been notified and will create your personalised meal plan within 24–48 hours.",
-    badge: { text: "Active", bg: "#DCFCE7", color: "#166534" },
-  },
-  pending: {
-    emoji: "⏳", title: "Request Sent", color: "#D97706", bg: "#FFFBEB", border: "#FDE68A",
-    subtitle: () => "Waiting for your doctor to accept",
-    body: "Your doctor will review your profile and accept your request shortly. This page updates automatically.",
-    badge: { text: "Pending", bg: "#FEF3C7", color: "#92400E" },
-  },
-  none: {
-    emoji: "🔍", title: "Not Connected", color: "#6B7280", bg: "#F9FAFB", border: "#E5E7EB",
-    subtitle: () => "You don't have an active doctor connection",
-    body: "Connect with a dietician to get a personalised meal plan tailored to your health goals.",
-    badge: null,
-  },
-};
 
 export default function ConnectionStatusScreen() {
   const router = useRouter();
   const { showToast } = useToast();
   const { profile, setProfile } = useAuthStore();
   const qc = useQueryClient();
-  const prevStatus = useRef<string | null>(null);
-  const celebrateAnim = useSharedValue(0);
+  const isActive = profile?.subscription_status === "active";
 
-  // ── Poll request status every 30s until accepted ──────────────────────
-  const { data: reqStatus } = useQuery({
-    queryKey: QUERY_KEYS.REQUEST_STATUS,
-    queryFn: getRequestStatus,
-    enabled: !!profile,
-    refetchInterval: (data) =>
-      (data?.status === "accepted" || profile?.subscription_status === "active") ? false : 30_000,
-    refetchIntervalInBackground: false,
+  const { data: request, isFetched, isFetching, refetch } = useDoctorRequest(true);
+
+  const [refreshed, setRefreshed] = useState(false);
+  const refreshProfile = () => getMyProfile().then((p) => {
+    setProfile(p);
+    setRefreshed(true);
+    qc.invalidateQueries({ queryKey: QUERY_KEYS.ME });
   });
 
   // ── When request is accepted, refresh the profile so JWT sub_status syncs
+  const prevStatus = useRef<string | null>(null);
   useEffect(() => {
-    const current = reqStatus?.status;
-    if (prevStatus.current === "pending" && current === "accepted") {
-      celebrateAnim.value = withSpring(1, { damping: 6 });
-      getMyProfile().then((p) => {
-        setProfile(p);
-        qc.invalidateQueries({ queryKey: QUERY_KEYS.ME });
-        showToast("Your doctor accepted you! 🎉", "success");
-      }).catch(() => {});
+    const current = request?.status;
+    const justAccepted = prevStatus.current === "pending" && current === "accepted";
+    if (justAccepted || (current === "accepted" && !profile?.doctor_id)) {
+      refreshProfile().then(() => { if (justAccepted) showToast("Your doctor accepted your request", "success"); }).catch(() => {});
     }
     prevStatus.current = current ?? null;
-  }, [reqStatus?.status]);
+  }, [request?.status]);
 
-  // ── Fetch Token 2 / visit info when active ─────────────────────────────
-  const subStatus: SubStatus =
-    profile?.subscription_status === "active" ? "active" :
-    reqStatus?.status === "pending"            ? "pending" : "none";
-
-  const { data: visitData } = useQuery({
+  const { data: visit, isError: visitFailed, refetch: refetchVisit } = useQuery({
     queryKey: QUERY_KEYS.MY_VISIT,
     queryFn: getMyVisit,
-    enabled: subStatus === "active",
+    enabled: isActive,
     staleTime: 60_000,
   });
 
-  const cfg = CONFIG[subStatus];
-  const doctorName = (profile as any)?.doctor_name ?? undefined;
+  const isPending = !isActive && request?.status === "pending";
+  const isRejected = !isActive && request?.status === "rejected" && !profile?.doctor_id;
+  const doctor = useDoctor(isActive ? profile?.doctor_id : isPending || isRejected ? request?.doctor_id : profile?.doctor_id);
+  const planEnds = profile?.subscription_end_date ?? profile?.token_1_expiry;
 
-  // Copy token 2 to clipboard
-  const copyToken2 = () => {
-    if (visitData?.token_2) {
-      Clipboard?.setString(visitData.token_2);
-      showToast("Token 2 copied!", "success");
-    }
+  const toCode = () => router.push("/doctor/activate");
+  const toFind = () => router.push("/doctor/find-doctor");
+
+  let hero: React.ReactNode;
+  let other: "code" | "find" | null = null;
+  if (isActive) {
+    hero = (
+      <HeroMessage
+        title={doctor?.name ?? "You're connected"}
+        body={doctor ? `Your doctor${doctor.specialization ? `, ${doctor.specialization}` : ""}` : "Your doctor makes your meal plan."}
+        action="See today's meals"
+        onAction={() => router.replace("/(tabs)")}
+      />
+    );
+  } else if (!profile || (!request && !isFetched)) {
+    hero = <ActivityIndicator color="#fff" style={{ marginVertical: 48 }} />;
+  } else if (!request) {
+    hero = <HeroMessage title="This didn't load" body="Check your internet connection, then try again." action={isFetching ? "Trying again" : "Try again"} onAction={() => refetch()} />;
+  } else if (isPending) {
+    hero = (
+      <HeroMessage
+        title={doctor ? `Waiting for ${doctor.name}` : "Waiting for your doctor"}
+        body="They're looking at your request. This page updates by itself."
+        action="Go to Home"
+        onAction={() => router.replace("/(tabs)")}
+      />
+    );
+  } else if (isRejected) {
+    hero = <HeroMessage title="Your request wasn't accepted" body="You can ask another doctor." action="Find another doctor" onAction={toFind} />;
+    other = "code";
+  } else if (request.status === "accepted" && !profile.doctor_id && !refreshed) {
+    // Accepted, but the profile on this phone may be old. If a fresh one has no doctor either,
+    // the patient was disconnected later: the server keeps the old request as "accepted".
+    hero = (
+      <HeroMessage
+        title="Your doctor accepted your request"
+        body="Getting your plan. If this stays, tap Refresh."
+        action="Refresh"
+        onAction={() => { refreshProfile().catch(() => showToast("Couldn't refresh. Try again.", "error")); }}
+      />
+    );
+  } else if (profile.doctor_id) {
+    hero = (
+      <HeroMessage
+        title="Your plan isn't active"
+        body={profile.renewal_requested
+          ? "You asked to renew. It starts again once your doctor approves."
+          : "Ask your doctor for a new code, then enter it here."}
+        action="Enter a code"
+        onAction={toCode}
+      />
+    );
+    other = "find";
+  } else {
+    hero = <HeroMessage title="Start with a doctor" body="A certified dietician makes a meal plan just for you." action="Find a doctor" onAction={toFind} />;
+    other = "code";
+  }
+
+  const copyCode = () => {
+    if (!visit?.token_2) return;
+    Clipboard?.setString(visit.token_2);
+    showToast("Visit code copied", "success");
   };
 
-  const cardAnimStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: 1 + celebrateAnim.value * 0.03 }],
-  }));
+  const place = doctor && doctorPlace(doctor);
+  const record = doctor && doctorRecord(doctor);
 
   return (
-    <View style={s.root}>
-      <View style={s.header}>
-        <Pressable onPress={() => router.back()} style={s.backBtn} hitSlop={8}>
-          <ChevronLeft size={20} color="#374151" />
-        </Pressable>
-        <Text style={s.title}>Connection Status</Text>
-        <View style={{ width: 36 }} />
-      </View>
+    <View style={t.root}>
+      <BackHeader label="Your doctor" />
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32 }}>
+        <View style={t.top}>{hero}</View>
 
-      <ScrollView contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
-
-        {/* Status card — animates on accept */}
-        <Animated.View style={[{ width: "100%" }, cardAnimStyle]}>
-          <View style={[s.statusCard, { backgroundColor: cfg.bg, borderColor: cfg.border }]}>
-            <Text style={s.statusEmoji}>{cfg.emoji}</Text>
-            <Text style={[s.statusTitle, { color: cfg.color }]}>{cfg.title}</Text>
-            <Text style={s.statusSub}>{cfg.subtitle(doctorName)}</Text>
-            {cfg.badge && (
-              <View style={[s.badge, { backgroundColor: cfg.badge.bg }]}>
-                <Text style={[s.badgeText, { color: cfg.badge.color }]}>{cfg.badge.text}</Text>
-              </View>
-            )}
-          </View>
-        </Animated.View>
-
-        {/* Info body */}
-        <View style={s.infoCard}>
-          <Text style={s.infoText}>{cfg.body}</Text>
+        <View style={{ paddingTop: 8 }}>
+          {!isActive && doctor && <Detail label="Doctor" value={doctor.name} sub={doctor.specialization} />}
+          {!!place && <Detail label="Clinic" value={place} />}
+          {!!record && <Detail label="Record" value={record} />}
+          {isPending && request?.requested_at && <Detail label="Request sent" value={longDate(request.requested_at)} />}
+          {isRejected && !!request?.rejection_note && <Detail label="Note from the doctor" value={request.rejection_note} />}
+          {(isActive || !!profile?.doctor_id) && planEnds && (
+            <Detail label={new Date(planEnds) < new Date() ? "Plan ended" : "Plan active until"} value={longDate(planEnds)} />
+          )}
         </View>
 
-        {/* ── Active — subscription details ───────────────────────────── */}
-        {subStatus === "active" && profile && (
-          <View style={s.detailCard}>
-            {[
-              { label: "Status", value: "Active ✅" },
-              {
-                label: "Expires",
-                value: (() => {
-                  const raw = profile.subscription_end_date ?? profile.token_1_expiry;
-                  if (!raw) return "—";
-                  return new Date(raw).toLocaleDateString("en-IN", {
-                    day: "numeric", month: "short", year: "numeric"
-                  });
-                })(),
-              },
-            ].map((row, i, arr) => (
-              <View key={row.label} style={[s.detailRow, i < arr.length - 1 && s.detailBorder]}>
-                <Text style={s.detailLabel}>{row.label}</Text>
-                <Text style={s.detailValue}>{row.value}</Text>
-              </View>
-            ))}
-          </View>
-        )}
-
-        {/* ── Token 2 / visit cycle card (active patients only) ──────── */}
-        {subStatus === "active" && visitData?.has_visit && (
-          <View style={s.visitCard}>
-            <Text style={s.visitCardTitle}>Visit Cycle (Token 2)</Text>
-            <Text style={s.visitHint}>Share this code with your doctor at your clinic visit</Text>
-            <View style={s.tokenRow}>
-              <Text style={s.token2Text}>{visitData.token_2}</Text>
-              <Pressable onPress={copyToken2} style={s.copyBtn} hitSlop={8}>
-                <Copy size={15} color="#1E7C45" />
-              </Pressable>
-            </View>
-            <View style={s.visitStats}>
-              {[
-                { label: "Visits this cycle", value: String(visitData.visit_counter) },
-                {
-                  label: "Cycle expiry",
-                  value: visitData.cycle_expiry
-                    ? new Date(visitData.cycle_expiry).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
-                    : "—"
-                },
-              ].map((item, i, arr) => (
-                <View key={item.label} style={[s.visitStatItem, i < arr.length - 1 && s.visitStatBorder]}>
-                  <Text style={s.visitStatLabel}>{item.label}</Text>
-                  <Text style={s.visitStatValue}>{item.value}</Text>
+        {isActive && (
+          <>
+            <Text style={t.section} accessibilityRole="header">Your visit code</Text>
+            {visit?.has_visit ? (
+              <>
+                <Text style={t.note}>Show this to your doctor at each clinic visit.</Text>
+                <View style={s.code}>
+                  <Text style={s.codeText} selectable>{visit.token_2}</Text>
+                  {Clipboard && (
+                    <Pressable onPress={copyCode} style={s.copy} accessibilityRole="button" accessibilityLabel="Copy visit code">
+                      <Copy size={20} color={colors.teal[700]} />
+                    </Pressable>
+                  )}
                 </View>
-              ))}
-            </View>
-          </View>
+                <Detail label="Visits this cycle" value={String(visit.visit_counter)} />
+                {visit.cycle_expiry && <Detail label="Cycle ends" value={longDate(visit.cycle_expiry)} />}
+              </>
+            ) : visit ? (
+              <Text style={t.note}>You don't have one yet. Ask your doctor at your next visit.</Text>
+            ) : visitFailed ? (
+              <ErrorState message="Your visit code didn't load." onRetry={() => refetchVisit()} />
+            ) : (
+              <ActivityIndicator color={colors.teal[700]} style={{ marginVertical: 24 }} />
+            )}
+          </>
         )}
 
-        {/* ── Active with no visit cycle yet ──────────────────────────── */}
-        {subStatus === "active" && visitData && !visitData.has_visit && (
-          <View style={[s.visitCard, { alignItems: "center", paddingVertical: 20 }]}>
-            <CheckCircle2 size={28} color="#9CA3AF" />
-            <Text style={[s.visitHint, { textAlign: "center", marginTop: 8 }]}>
-              Token 2 will appear here after your first clinic visit is recorded by your doctor.
-            </Text>
-          </View>
-        )}
-
-        {/* ── CTAs ─────────────────────────────────────────────────────── */}
-        {subStatus === "active" && (
-          <Pressable style={s.primaryBtn} onPress={() => router.replace("/(tabs)")}>
-            <Text style={s.primaryBtnText}>View My Meal Plan</Text>
+        {other && (
+          <Pressable
+            style={r.row}
+            onPress={other === "code" ? toCode : toFind}
+            android_ripple={{ color: colors.teal[200] }}
+            accessibilityRole="button"
+          >
+            {other === "code" ? <KeyRound size={20} color={colors.teal[700]} /> : <Search size={20} color={colors.teal[700]} />}
+            <Text style={[r.title, { flex: 1 }]}>{other === "code" ? "I have a code from my doctor" : "Find another doctor"}</Text>
+            <ChevronRight size={18} color={colors.teal.muted} />
           </Pressable>
-        )}
-        {subStatus === "pending" && (
-          <Pressable style={s.secondaryBtn} onPress={() => router.replace("/(tabs)")}>
-            <Text style={s.secondaryBtnText}>Go to Dashboard</Text>
-          </Pressable>
-        )}
-        {subStatus === "none" && (
-          <View style={s.ctaStack}>
-            <Pressable style={s.primaryBtn} onPress={() => router.push("/doctor/activate")}>
-              <Text style={s.primaryBtnText}>Have a Code? Activate</Text>
-            </Pressable>
-            <Pressable style={s.secondaryBtn} onPress={() => router.push("/doctor/find-doctor")}>
-              <Text style={s.secondaryBtnText}>Find a Doctor</Text>
-            </Pressable>
-          </View>
         )}
       </ScrollView>
     </View>
   );
 }
 
+function Detail({ label, value, sub }: { label: string; value: string; sub?: string | null }) {
+  return (
+    <View style={r.row} accessible>
+      <View style={{ flex: 1 }}>
+        <Text style={r.sub}>{label}</Text>
+        <Text style={r.title}>{value}</Text>
+        {!!sub && <Text style={r.sub}>{sub}</Text>}
+      </View>
+    </View>
+  );
+}
+
 const s = StyleSheet.create({
-  root:             { flex: 1, backgroundColor: "#F9FAFB" },
-  header:           { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 16, backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#E5E7EB" },
-  backBtn:          { width: 36, height: 36, borderRadius: 18, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center" },
-  title:            { fontSize: 18, fontWeight: "600", color: "#111827" },
-  scroll:           { alignItems: "center", padding: 24, gap: 16 },
-  statusCard:       { width: "100%", borderWidth: 1.5, borderRadius: 20, padding: 28, alignItems: "center", gap: 8 },
-  statusEmoji:      { fontSize: 52 },
-  statusTitle:      { fontSize: 22, fontWeight: "700" },
-  statusSub:        { fontSize: 14, color: "#374151", textAlign: "center" },
-  badge:            { borderRadius: 99, paddingHorizontal: 14, paddingVertical: 4 },
-  badgeText:        { fontSize: 12, fontWeight: "600" },
-  infoCard:         { width: "100%", backgroundColor: "#fff", borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", padding: 16 },
-  infoText:         { fontSize: 14, color: "#374151", lineHeight: 22 },
-  detailCard:       { width: "100%", backgroundColor: "#fff", borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", overflow: "hidden" },
-  detailRow:        { flexDirection: "row", justifyContent: "space-between", padding: 14 },
-  detailBorder:     { borderBottomWidth: 1, borderBottomColor: "#F3F4F6" },
-  detailLabel:      { fontSize: 13, color: "#6B7280" },
-  detailValue:      { fontSize: 13, fontWeight: "600", color: "#111827" },
-  visitCard:        { width: "100%", backgroundColor: "#fff", borderRadius: 12, borderWidth: 1.5, borderColor: "#DCFCE7", padding: 16, gap: 8 },
-  visitCardTitle:   { fontSize: 14, fontWeight: "700", color: "#111827" },
-  visitHint:        { fontSize: 12, color: "#6B7280", lineHeight: 18 },
-  tokenRow:         { flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "#F0FDF4", borderRadius: 10, paddingHorizontal: 14, paddingVertical: 12, marginTop: 4 },
-  token2Text:       { fontSize: 16, fontWeight: "700", color: "#1E7C45", fontFamily: "monospace", letterSpacing: 1 },
-  copyBtn:          { padding: 6, borderRadius: 8, backgroundColor: "#DCFCE7" },
-  visitStats:       { borderWidth: 1, borderColor: "#E5E7EB", borderRadius: 10, overflow: "hidden", marginTop: 4 },
-  visitStatItem:    { flexDirection: "row", justifyContent: "space-between", alignItems: "center", padding: 12 },
-  visitStatBorder:  { borderBottomWidth: 1, borderBottomColor: "#F3F4F6" },
-  visitStatLabel:   { fontSize: 12, color: "#6B7280" },
-  visitStatValue:   { fontSize: 13, fontWeight: "600", color: "#111827" },
-  ctaStack:         { width: "100%", gap: 10 },
-  primaryBtn:       { width: "100%", height: 52, borderRadius: 26, backgroundColor: "#1E7C45", alignItems: "center", justifyContent: "center" },
-  primaryBtnText:   { fontSize: 16, fontWeight: "600", color: "#fff" },
-  secondaryBtn:     { width: "100%", height: 52, borderRadius: 26, backgroundColor: "#fff", borderWidth: 1.5, borderColor: "#E5E7EB", alignItems: "center", justifyContent: "center" },
-  secondaryBtnText: { fontSize: 15, fontWeight: "500", color: "#374151" },
+  code:     { flexDirection: "row", alignItems: "center", minHeight: 64, marginHorizontal: 12, marginTop: 8, marginBottom: 6, paddingLeft: 16, paddingRight: 8, borderRadius: 14, backgroundColor: colors.teal[100] },
+  codeText: { flex: 1, fontSize: 20, letterSpacing: 2, fontFamily: "Inter_600SemiBold", color: colors.teal[900] },
+  copy:     { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
 });

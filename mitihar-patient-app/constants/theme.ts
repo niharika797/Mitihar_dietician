@@ -17,6 +17,26 @@ export const colors = {
     600: "#1E7C45", // primary brand green
     700: "#15803D",
   },
+  // The logo's teal. Home and the tab bar use it; other screens still use brand.
+  teal: {
+    50: "#F3F7F5",
+    100: "#E3EEEB",
+    200: "#DFE8E5",
+    300: "#C3DCDA",
+    400: "#7FB0B0",
+    600: "#0C626D",
+    700: "#02525D",
+    900: "#10282B",
+    muted: "#4B6265", // secondary text on white
+    lime: "#BFE3A8",  // the one action button on teal
+  },
+  // One colour per meal: the bowl's layers and the squares in the meal list.
+  meal: {
+    Breakfast: "#02525D",
+    Lunch: "#2C838A",
+    Dinner: "#7FB9B5",
+    extra: "#67A75A",
+  },
   // Warm accent — already present throughout the app (streak pill, snack
   // icon, renewal CTA) but scattered as unlabeled hex. Named here so it can
   // be used deliberately for highlights/streaks/badges instead of by accident.

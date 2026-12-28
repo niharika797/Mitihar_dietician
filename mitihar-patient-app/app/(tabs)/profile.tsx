@@ -1,25 +1,40 @@
-import React, { useState, useEffect } from "react";
-import { View, Text, ScrollView, Pressable, StyleSheet, ActivityIndicator } from "react-native";
+import React, { useEffect } from "react";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
-import { ChevronRight, Edit2, Bell, Info, LogOut, User, RefreshCw, Settings } from "lucide-react-native";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import Animated, { FadeInDown, Easing } from "react-native-reanimated";
-import * as Haptics from "expo-haptics";
-import { useAuthStore } from "../../store/useAuthStore";
-import { useToast, ScreenHeader, Card, Button, AnimatedPressable } from "../../components/shared";
-import { logoutPatient } from "../../services/auth";
-import { requestRenewal, getMyProfile } from "../../services/profile";
-import { computeHealthStats } from "../../utils/calculations";
 import { CopilotStep, walkthroughable } from "react-native-copilot";
-import { colors, iconSize, typography } from "../../constants/theme";
+import { Bell, ChevronRight, Info, LogOut, Shield } from "../../lib/icons";
+import { getApiError } from "../../lib/getApiError";
+import { useAuthStore } from "../../store/useAuthStore";
+import { AnimatedPressable, Button, useToast } from "../../components/shared";
+import { r } from "../../components/MealRow";
+import { t } from "../../components/TealTop";
+import { logoutPatient } from "../../services/auth";
+import { getMyProfile, requestRenewal } from "../../services/profile";
+import { calcBMI, computeHealthStats } from "../../utils/calculations";
+import { colors } from "../../constants/theme";
 
-const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+// View forwards its ref, which react-native-copilot needs to measure the header.
+const CopilotView = walkthroughable(View);
 
-// ScreenHeader is already forwardRef (see components/shared/ScreenHeader.tsx)
-// specifically so it stays drop-in compatible with react-native-copilot's
-// walkthroughable(), which needs a ref to measure the target on screen.
-const CopilotScreenHeader = walkthroughable(ScreenHeader);
+const MENU = [
+  { icon: Bell,   label: "Notifications",        path: "/profile/notifications" },
+  { icon: Shield, label: "Account and security", path: "/profile/account" },
+  { icon: Info,   label: "About and disclaimer", path: "/profile/about" },
+] as const;
+
+function Fact({ title, sub, value }: { title: string; sub?: string; value: string }) {
+  return (
+    <View style={r.row} accessible>
+      <View style={{ flex: 1 }}>
+        <Text style={r.title}>{title}</Text>
+        {!!sub && <Text style={r.sub}>{sub}</Text>}
+      </View>
+      <Text style={r.value}>{value}</Text>
+    </View>
+  );
+}
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -35,7 +50,9 @@ export default function ProfileScreen() {
       .catch(() => {});
   }, []);
 
-  const stats = profile?.date_of_birth
+  // New accounts start with a height and weight of 0, meaning none yet.
+  const bmi = profile?.weight_kg && profile.height_cm ? calcBMI(profile.weight_kg, profile.height_cm) : null;
+  const stats = profile?.date_of_birth && profile.weight_kg && profile.height_cm
     ? computeHealthStats({
         weight_kg:      profile.weight_kg,
         height_cm:      profile.height_cm,
@@ -45,212 +62,132 @@ export default function ProfileScreen() {
       })
     : null;
 
-  const handleLogout = async () => {
-    try { await logoutPatient(); } catch {}
-    await logout();
-    // Clear all cached query data so a different account logging in
-    // on the same device never sees the previous user's meals, progress
-    // or profile data, even briefly before the first fresh fetch.
-    queryClient.clear();
-    showToast("Logged out successfully", "success");
-    router.replace("/(auth)/login");
-  };
+  const logoutMut = useMutation({
+    mutationFn: async () => {
+      try { await logoutPatient(); } catch {}
+      await logout();
+      // Clear all cached query data so a different account logging in
+      // on the same device never sees the previous user's meals, progress
+      // or profile data, even briefly before the first fresh fetch.
+      queryClient.clear();
+      showToast("You're logged out", "success");
+      router.replace("/(auth)/login");
+    },
+  });
 
-  const STATS = [
-    { label: "BMI",    value: stats ? stats.bmi.toFixed(1) : "—" },
-    { label: "Weight", value: profile ? `${profile.weight_kg} kg` : "—" },
-    { label: "Target", value: profile?.target_weight_kg ? `${profile.target_weight_kg} kg` : "—" },
-    { label: "TDEE",   value: stats ? `${stats.tdee}` : "—" },
-  ];
-
-  const MENU = [
-    { icon: Edit2,     label: "Edit Profile",             path: "/profile/edit-profile"  },
-    { icon: Bell,      label: "Notification Preferences", path: "/profile/notifications" },
-    { icon: Settings,  label: "Account & Security",       path: "/profile/account"       },
-    { icon: Info,      label: "About & Disclaimer",       path: "/profile/about"         },
-  ];
-
-  const subStatus = profile?.subscription_status;
-  const subExpiry = profile?.subscription_end_date;
-
-  // Token 1 data
-  const token1 = profile?.token_1;
   const token1Active = profile?.token_1_active ?? false;
-  const token1Expiry = profile?.token_1_expiry;
   const renewalRequested = profile?.renewal_requested ?? false;
   const expiringSoon = profile?.expiring_soon ?? false;
-
-  // Days remaining calculation
-  const daysLeft = token1Expiry
-    ? Math.max(0, Math.ceil((new Date(token1Expiry).getTime() - Date.now()) / 86_400_000))
+  const daysLeft = profile?.token_1_expiry
+    ? Math.max(0, Math.ceil((new Date(profile.token_1_expiry).getTime() - Date.now()) / 86_400_000))
     : null;
-  const progressPct = daysLeft !== null ? Math.min(100, Math.round((daysLeft / 30) * 100)) : 0;
   const showRenewalBtn = token1Active && daysLeft !== null && daysLeft <= 4 && !renewalRequested;
 
   const renewalMut = useMutation({
-    mutationFn: () => requestRenewal(profile!.id),
-    onSuccess: () => showToast("Renewal request sent to your doctor 👍", "success"),
-    onError: () => showToast("Failed to send request. Try again.", "error"),
+    mutationFn: () => requestRenewal(),
+    onSuccess: () => {
+      const current = useAuthStore.getState().profile;
+      if (current) setProfile({ ...current, renewal_requested: true });
+      showToast("Your doctor has your renewal request", "success");
+    },
+    onError: (err) => showToast(getApiError(err, "Your request wasn't sent. Try again."), "error"),
   });
 
   return (
-    <ScrollView style={s.root} contentContainerStyle={s.scroll} showsVerticalScrollIndicator={false}>
-      {/* Header */}
-      <CopilotStep text="Manage your details, subscription, and settings here." order={4} name="profile">
-        <CopilotScreenHeader title="Profile" />
-      </CopilotStep>
-
-      <View style={s.body}>
-        {/* Avatar card */}
-        <Animated.View entering={FadeInDown.duration(400).easing(EASE_OUT)}>
-          <Card style={s.avatarCard}>
-            <View style={s.avatar}>
-              {profile?.profile_picture_url ? (
-                <Image source={{ uri: profile.profile_picture_url }} style={s.avatarImage} contentFit="cover" />
-              ) : (
-                <User size={32} color="#fff" />
-              )}
-            </View>
-            <View style={s.avatarInfo}>
-              <Text style={s.name}>{profile?.name ?? "—"}</Text>
-              <Text style={s.email}>{profile?.email ?? "—"}</Text>
-              {profile?.phone ? <Text style={s.email}>{profile.phone}</Text> : null}
-            </View>
-            <AnimatedPressable onPress={() => router.push("/profile/edit-profile")} style={s.editBtn}>
-              <Edit2 size={iconSize.sm} color={colors.brand[600]} />
-            </AnimatedPressable>
-          </Card>
-        </Animated.View>
-
-        {/* Stats grid */}
-        <Animated.View entering={FadeInDown.delay(80).duration(400).easing(EASE_OUT)} style={s.statsGrid}>
-          {STATS.map(st => (
-            <View key={st.label} style={s.statCard}>
-              <Text style={s.statVal}>{st.value}</Text>
-              <Text style={s.statLabel}>{st.label}</Text>
-            </View>
-          ))}
-        </Animated.View>
-
-        {/* Subscription & Token 1 */}
-        <Text style={s.sectionLabel}>SUBSCRIPTION</Text>
-        <Animated.View
-          entering={FadeInDown.delay(160).duration(400).easing(EASE_OUT)}
-          style={[s.subCard, token1Active ? (expiringSoon ? s.subExpiring : s.subActive) : s.subInactive]}
-        >
+    <ScrollView style={t.root} contentContainerStyle={{ paddingBottom: 32 }} showsVerticalScrollIndicator={false}>
+      <View style={t.top}>
+        <CopilotStep text="Manage your details, subscription, and settings here." order={4} name="profile">
+          <CopilotView style={s.header}>
+            <Text style={t.headerText}>Profile</Text>
+          </CopilotView>
+        </CopilotStep>
+        <View style={s.identity}>
           <View style={{ flex: 1 }}>
-            <Text style={s.subTitle}>
-              {renewalRequested
-                ? "🔄 Renewal Requested"
-                : expiringSoon
-                ? "⚠️ Expiring Soon"
-                : token1Active
-                ? "✅ Active Plan"
-                : "❌ No Active Plan"}
-            </Text>
-            {token1 && (
-              <Text style={s.tokenId}>Patient ID: {token1}</Text>
-            )}
-            {daysLeft !== null && token1Active && (
-              <View style={{ marginTop: 8 }}>
-                <View style={s.progressBg}>
-                  <View style={[s.progressFill, { width: `${progressPct}%` as any, backgroundColor: expiringSoon ? '#F59E0B' : '#1E7C45' }]} />
-                </View>
-                <Text style={s.daysLeft}>{daysLeft} days remaining</Text>
-              </View>
-            )}
+            <Text style={[t.title, s.flush]} accessibilityRole="header">{profile?.name ?? "Your profile"}</Text>
+            {!!profile?.email && <Text style={[t.sub, s.flush]}>{profile.email}</Text>}
+            {!!profile?.phone && <Text style={[t.sub, s.flush]}>{profile.phone}</Text>}
           </View>
-          {!token1Active && (
-            <AnimatedPressable onPress={() => router.push("/doctor/activate")} style={s.activateBtn}>
-              <Text style={s.activateBtnText}>Activate</Text>
-            </AnimatedPressable>
-          )}
-        </Animated.View>
-
-        {/* Renewal request button */}
-        {showRenewalBtn && (
-          <AnimatedPressable
-            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); renewalMut.mutate(); }}
-            disabled={renewalMut.isPending}
-            style={[s.renewalBtn, renewalMut.isPending && { opacity: 0.6 }]}
-          >
-            {renewalMut.isPending
-              ? <ActivityIndicator size="small" color="#fff" />
-              : <RefreshCw size={iconSize.sm} color="#fff" />}
-            <Text style={s.renewalBtnText}>Request Renewal</Text>
-          </AnimatedPressable>
-        )}
-        {renewalRequested && (
-          <View style={s.renewalSentBanner}>
-            <Text style={s.renewalSentText}>✅ Renewal request sent — waiting for doctor approval</Text>
+          <View style={s.avatar}>
+            {profile?.profile_picture_url
+              ? <Image source={{ uri: profile.profile_picture_url }} style={s.photo} contentFit="cover" accessibilityLabel="Your photo" />
+              : <Text style={s.initial} accessible={false}>{(profile?.name?.trim()[0] ?? "?").toUpperCase()}</Text>}
           </View>
-        )}
-
-        {/* Settings menu */}
-        <Text style={s.sectionLabel}>SETTINGS</Text>
-        <Animated.View entering={FadeInDown.delay(240).duration(400).easing(EASE_OUT)}>
-          <Card padded={false} style={{ overflow: "hidden" }}>
-            {MENU.map((item, i) => {
-              const Icon = item.icon;
-              return (
-                <AnimatedPressable key={item.label} onPress={() => router.push(item.path as any)} style={[s.menuRow, i < MENU.length - 1 && s.menuBorder]}>
-                  <View style={s.menuIcon}>
-                    <Icon size={iconSize.md} color="#374151" />
-                  </View>
-                  <Text style={s.menuLabel}>{item.label}</Text>
-                  <ChevronRight size={iconSize.sm} color="#9CA3AF" />
-                </AnimatedPressable>
-              );
-            })}
-          </Card>
-        </Animated.View>
-
-        {/* Logout */}
-        <AnimatedPressable onPress={handleLogout} style={s.logoutBtn}>
-          <LogOut size={iconSize.md} color="#DC2626" />
-          <Text style={s.logoutText}>Log Out</Text>
+        </View>
+        <AnimatedPressable style={s.edit} onPress={() => router.push("/profile/edit-profile")} accessibilityRole="button">
+          <Text style={t.headerText}>Edit profile</Text>
         </AnimatedPressable>
       </View>
+
+      <Text style={t.section} accessibilityRole="header">Your plan</Text>
+      <View style={[r.row, s.plan]} accessible>
+        <View style={{ flex: 1 }}>
+          <Text style={r.title}>
+            {renewalRequested ? "Renewal requested"
+              : expiringSoon ? "Your plan ends soon"
+              : token1Active ? "Active"
+              : "No active plan"}
+          </Text>
+          {renewalRequested
+            ? <Text style={r.sub}>Waiting for your doctor to approve it</Text>
+            : !token1Active && <Text style={r.sub}>Enter your doctor's code to start</Text>}
+          {!!profile?.token_1 && <Text style={r.sub}>Your patient ID is {profile.token_1}</Text>}
+        </View>
+        {daysLeft !== null && token1Active && (
+          <Text style={r.value}>{daysLeft} {daysLeft === 1 ? "day" : "days"} left</Text>
+        )}
+      </View>
+      {daysLeft !== null && token1Active && (
+        <View style={s.bar}>
+          <View style={[s.barFill, { width: `${Math.min(100, (daysLeft / 30) * 100)}%` }, expiringSoon && { backgroundColor: colors.warm[600] }]} />
+        </View>
+      )}
+      {!!profile && !token1Active && (
+        <View style={s.action}><Button label="Activate plan" onPress={() => router.push("/doctor/activate")} /></View>
+      )}
+      {showRenewalBtn && (
+        <View style={s.action}><Button label="Ask to renew" haptic loading={renewalMut.isPending} onPress={() => renewalMut.mutate()} /></View>
+      )}
+
+      <Text style={t.section} accessibilityRole="header">Your health</Text>
+      <Fact title="Weight" value={profile?.weight_kg ? `${profile.weight_kg} kg` : "Not set"} />
+      <Fact title="Goal weight" value={profile?.target_weight_kg ? `${profile.target_weight_kg} kg` : "Not set"} />
+      <Fact title="BMI" sub="Your weight compared with your height" value={bmi ? bmi.toFixed(1) : "Not known"} />
+      <Fact title="Energy you use in a day" sub="Also called TDEE" value={stats ? `${stats.tdee.toLocaleString("en-IN")} kcal` : "Not known"} />
+
+      <Text style={t.section} accessibilityRole="header">Settings</Text>
+      {MENU.map(({ icon: Icon, label, path }) => (
+        <Pressable key={label} style={r.row} onPress={() => router.push(path)} android_ripple={{ color: colors.teal[200] }} accessibilityRole="button">
+          <Icon size={20} color={colors.teal[700]} />
+          <Text style={[r.title, { flex: 1 }]}>{label}</Text>
+          <ChevronRight size={18} color={colors.teal.muted} />
+        </Pressable>
+      ))}
+
+      <Pressable
+        style={s.logout}
+        disabled={logoutMut.isPending}
+        onPress={() => logoutMut.mutate()}
+        android_ripple={{ color: colors.errorBg }}
+        accessibilityRole="button"
+      >
+        <LogOut size={20} color={colors.error} />
+        <Text style={[r.title, { color: colors.error }]}>{logoutMut.isPending ? "Logging out" : "Log out"}</Text>
+      </Pressable>
     </ScrollView>
   );
 }
 
 const s = StyleSheet.create({
-  root:          { flex: 1, backgroundColor: "#F9FAFB" },
-  scroll:        { paddingBottom: 40 },
-  body:          { paddingHorizontal: 20, paddingTop: 20, gap: 16 },
-  avatarCard:    { backgroundColor: "#fff", borderRadius: 16, borderWidth: 1, borderColor: "#E5E7EB", padding: 20, flexDirection: "row", alignItems: "center", gap: 16 },
-  avatar:        { width: 72, height: 72, borderRadius: 36, backgroundColor: "#1E7C45", alignItems: "center", justifyContent: "center", overflow: "hidden" },
-  avatarImage:   { width: 72, height: 72 },
-  avatarInfo:    { flex: 1 },
-  name:          { fontSize: 18, fontWeight: "700", color: "#111827" },
-  email:         { fontSize: 13, color: "#6B7280", marginTop: 2 },
-  editBtn:       { width: 36, height: 36, borderRadius: 18, backgroundColor: "#F0FDF4", alignItems: "center", justifyContent: "center" },
-  statsGrid:     { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  statCard:      { flexBasis: "47%", flexGrow: 1, backgroundColor: "#fff", borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", padding: 14, alignItems: "center" },
-  statVal:       { ...typography.statValue, fontSize: 20 },
-  statLabel:     { fontSize: 12, color: "#6B7280", marginTop: 2 },
-  sectionLabel:  { fontSize: 11, fontWeight: "600", color: "#374151", letterSpacing: 1 },
-  subCard:       { borderRadius: 12, borderWidth: 1, padding: 14, flexDirection: "row", alignItems: "center" },
-  subActive:     { backgroundColor: "#F0FDF4", borderColor: "#DCFCE7" },
-  subInactive:   { backgroundColor: "#FEF3C7", borderColor: "#FCD34D" },
-  subTitle:      { fontSize: 14, fontWeight: "600", color: "#111827" },
-  subSub:        { fontSize: 12, color: "#6B7280", marginTop: 2 },
-  activateBtn:   { height: 34, paddingHorizontal: 14, borderRadius: 99, backgroundColor: "#1E7C45", alignItems: "center", justifyContent: "center" },
-  activateBtnText:{ fontSize: 12, fontWeight: "600", color: "#fff" },
-  menuRow:       { flexDirection: "row", alignItems: "center", gap: 14, padding: 15 },
-  menuBorder:    { borderBottomWidth: 1, borderBottomColor: "#F3F4F6" },
-  menuIcon:      { width: 36, height: 36, borderRadius: 10, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center" },
-  menuLabel:     { flex: 1, fontSize: 14, fontWeight: "500", color: "#111827" },
-  logoutBtn:       { height: 52, borderRadius: 26, backgroundColor: "#FFF1F2", borderWidth: 1.5, borderColor: "#FECDD3", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
-  logoutText:      { fontSize: 15, fontWeight: "600", color: "#DC2626" },
-  subExpiring:     { backgroundColor: "#FFFBEB", borderColor: "#FCD34D" },
-  tokenId:         { fontSize: 11, color: "#6B7280", marginTop: 4, fontFamily: "monospace" },
-  progressBg:      { height: 6, borderRadius: 99, backgroundColor: "#E5E7EB", overflow: "hidden" },
-  progressFill:    { height: 6, borderRadius: 99 },
-  daysLeft:        { fontSize: 11, color: "#6B7280", marginTop: 4 },
-  renewalBtn:      { height: 48, borderRadius: 24, backgroundColor: "#F59E0B", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
-  renewalBtnText:  { fontSize: 14, fontWeight: "600", color: "#fff" },
-  renewalSentBanner: { backgroundColor: "#F0FDF4", borderRadius: 10, padding: 12, borderWidth: 1, borderColor: "#DCFCE7" },
-  renewalSentText: { fontSize: 13, color: "#166534", textAlign: "center" },
+  header:   { minHeight: 48, justifyContent: "center", paddingHorizontal: 20, marginTop: 6 },
+  identity: { flexDirection: "row", alignItems: "center", gap: 16, paddingHorizontal: 20 },
+  flush:    { paddingHorizontal: 0 },
+  avatar:   { width: 64, height: 64, borderRadius: 32, backgroundColor: colors.teal[600], alignItems: "center", justifyContent: "center", overflow: "hidden" },
+  photo:    { width: 64, height: 64 },
+  initial:  { fontSize: 26, fontFamily: "Inter_600SemiBold", color: "#fff" },
+  edit:     { alignSelf: "flex-start", minHeight: 48, justifyContent: "center", marginLeft: 20, marginTop: 16, paddingHorizontal: 20, borderRadius: 14, borderWidth: 1.5, borderColor: colors.teal[400] },
+  plan:     { borderBottomWidth: 0 },
+  bar:      { height: 6, borderRadius: 3, marginHorizontal: 20, marginBottom: 8, backgroundColor: colors.teal[200], overflow: "hidden" },
+  barFill:  { height: 6, borderRadius: 3, backgroundColor: colors.teal[700] },
+  action:   { paddingHorizontal: 20, paddingTop: 8 },
+  logout:   { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 56, paddingHorizontal: 20, marginTop: 28 },
 });

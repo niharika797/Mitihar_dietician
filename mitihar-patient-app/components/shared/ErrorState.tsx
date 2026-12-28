@@ -1,9 +1,8 @@
 import React from "react";
 import { View, Text, StyleSheet } from "react-native";
-import Animated, { FadeIn } from "react-native-reanimated";
 import * as Haptics from "expo-haptics";
 import { AnimatedPressable } from "./AnimatedPressable";
-import { colors, radius, spacing, typography } from "../../constants/theme";
+import { colors, spacing, typography } from "../../constants/theme";
 
 interface ErrorStateProps {
   message: string;
@@ -16,26 +15,25 @@ interface ErrorStateProps {
 // instead of re-invented per screen.
 export function ErrorState({ message, onRetry }: ErrorStateProps) {
   return (
-    <Animated.View entering={FadeIn.duration(250)} style={s.center}>
-      <Text style={s.emoji}>⚠️</Text>
+    <View style={s.center}>
       <Text style={s.message}>{message}</Text>
       <AnimatedPressable
         onPress={() => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
           onRetry();
         }}
+        accessibilityRole="button"
         style={s.retryBtn}
       >
-        <Text style={s.retryText}>Retry</Text>
+        <Text style={s.retryText}>Try again</Text>
       </AnimatedPressable>
-    </Animated.View>
+    </View>
   );
 }
 
 const s = StyleSheet.create({
   center: { alignItems: "center", justifyContent: "center", gap: spacing.md, padding: spacing.xxxl },
-  emoji: { fontSize: 40 },
-  message: { ...typography.bodyMedium, color: colors.gray[700], textAlign: "center" },
-  retryBtn: { paddingHorizontal: spacing.xxl, paddingVertical: spacing.sm + 2, backgroundColor: colors.brand[600], borderRadius: radius.pill },
+  message: { ...typography.bodyMedium, color: colors.teal.muted, textAlign: "center" },
+  retryBtn: { minHeight: 48, justifyContent: "center", paddingHorizontal: spacing.xxl, backgroundColor: colors.teal[700], borderRadius: 14 },
   retryText: { color: colors.white, fontFamily: "Inter_600SemiBold", fontSize: 14 },
 });

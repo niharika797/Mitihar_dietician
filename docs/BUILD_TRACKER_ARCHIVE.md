@@ -1203,3 +1203,19 @@ New: `scripts/rebuild_ingredient_quantities.py`, `scripts/merge_duplicate_ingred
 `ingredient_ifct_map.csv` variety audit (~73 unchecked) · 49 dishes <50 kcal + 1 with zero
 ingredients (ingest dropped unmatched ingredients — not a quantity problem) · 1,388 `weekly_combos`
 refs to soft-deleted dishes + 1 dangling id 3718 (JSONB snapshots, display safe).
+
+---
+
+## Patient app redesign (2026-12-28)
+
+**Status:** screens done and tested on two Android phones, uncommitted. Server fixes not started.
+
+- One look on every main screen: teal top (`components/TealTop.tsx`), flat rows (`components/MealRow.tsx`), Inter 400 and 600, no emoji.
+- Home shows the next meal and a glass bowl that fills with the day's calories. Pantry and shopping list moved from long lists on Home to their own screens, one row each on Home.
+- Weight is picked on two wheels (`components/WeightWheel.tsx`). Save is off while a wheel moves, because one save locks updates for 28 days.
+- Activation codes: the old screen had 6 boxes but the server creates 12-character codes. One field now takes 6 to 20.
+- Notifications show what is true now, because the server keeps no history.
+- Removed controls that only pretended to work: change password, goal weight and phone editing.
+- Shared fixes: `BottomSheet` handles the keyboard and Android Back (only on the screen in front), `getRequestStatus` returns `none` on 404 for every caller, no entrance animation on the Home header (it froze on one phone).
+- Built by several agents with one owner per file. Shared files were edited by the coordinator only.
+- Open problems: `docs/planning/ISSUES_AFTER_REDESIGN.md`.

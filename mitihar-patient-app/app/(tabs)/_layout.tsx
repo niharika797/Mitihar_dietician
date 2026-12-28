@@ -1,7 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { View, Text, TouchableOpacity, StyleSheet, Platform } from "react-native";
 import { Tabs, useRouter } from "expo-router";
-import { Home, UtensilsCrossed, BarChart2, User } from "lucide-react-native";
+import { Home, Utensils, BarChart2, User } from "../../lib/icons";
 import { CopilotProvider, CopilotStep, walkthroughable, useCopilot } from "react-native-copilot";
 import { colors } from "../../constants/theme";
 import { useAuthStore } from "../../store/useAuthStore";
@@ -166,7 +166,7 @@ function TabsInner() {
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: colors.brand[600],
+        tabBarActiveTintColor: colors.teal[700],
         tabBarInactiveTintColor: colors.gray[400],
         tabBarStyle: {
           backgroundColor: colors.white,
@@ -193,7 +193,7 @@ function TabsInner() {
         name="meals"
         options={{
           title: "Meals",
-          tabBarIcon: ({ color, size }) => <UtensilsCrossed color={color} size={size} />,
+          tabBarIcon: ({ color, size }) => <Utensils color={color} size={size} />,
         }}
       />
       <Tabs.Screen

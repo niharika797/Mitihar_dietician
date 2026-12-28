@@ -56,10 +56,9 @@ alembic revision --autogenerate -m "description"
 # Start DB via Docker (requires POSTGRES_PASSWORD in env)
 docker-compose up -d
 
-# Seed scripts (run after alembic upgrade)
+# Create the admin user (run after alembic upgrade)
 python -m scripts.seed_admin
-python -m scripts.seed_food_items
-python -m scripts.seed_6k_recipes
+# Food and recipe data comes from the committed dump: see db-backups/RESTORE.md
 ```
 
 ## Frontend Commands

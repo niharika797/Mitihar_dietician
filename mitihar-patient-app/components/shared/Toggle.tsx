@@ -1,14 +1,16 @@
 import React from "react";
 import { Pressable, View, StyleSheet } from "react-native";
 import Animated, { useSharedValue, useAnimatedStyle, withTiming } from "react-native-reanimated";
+import { colors } from "../../constants/theme";
 
 interface ToggleProps {
   value: boolean;
   onToggle: (next: boolean) => void;
   size?: "sm" | "md";
+  label?: string;
 }
 
-export function Toggle({ value, onToggle, size = "md" }: ToggleProps) {
+export function Toggle({ value, onToggle, size = "md", label }: ToggleProps) {
   const trackW = size === "sm" ? 40 : 48;
   const trackH = size === "sm" ? 22 : 26;
   const knobSz = trackH - 6;
@@ -27,10 +29,14 @@ export function Toggle({ value, onToggle, size = "md" }: ToggleProps) {
   return (
     <Pressable
       onPress={() => onToggle(!value)}
+      hitSlop={12}
+      accessibilityRole="switch"
+      accessibilityState={{ checked: value }}
+      accessibilityLabel={label}
       style={[
         s.track,
         { width: trackW, height: trackH, borderRadius: trackH / 2 },
-        { backgroundColor: value ? "#1E7C45" : "#D1D5DB" },
+        { backgroundColor: value ? colors.teal[700] : colors.teal[400] },
       ]}
     >
       <Animated.View

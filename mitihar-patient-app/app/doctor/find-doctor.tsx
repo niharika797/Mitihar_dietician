@@ -1,35 +1,38 @@
-import React, { useState, useEffect, useRef } from "react";
-import {
-  View, Text, ScrollView, Pressable, TextInput,
-  StyleSheet, ActivityIndicator,
-} from "react-native";
+import React, { useEffect, useState } from "react";
+import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } from "react-native";
 import { useRouter } from "expo-router";
-import { ChevronLeft, MapPin, Search, Star, RefreshCcw } from "lucide-react-native";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { requestDoctor, listDoctors, PublicDoctor } from "../../services/profile";
-import { useToast } from "../../components/shared";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { listDoctors, requestDoctor, type PublicDoctor } from "../../services/profile";
+import { Button, ErrorState, useToast } from "../../components/shared";
+import { BackHeader, t } from "../../components/TealTop";
+import { SearchBar } from "../../components/ListTools";
+import { r } from "../../components/MealRow";
+import { doctorPlace, doctorRecord, httpStatus, useDoctorRequest } from "../../components/doctorConnection";
+import { getApiError } from "../../lib/getApiError";
 import { QUERY_KEYS } from "../../lib/queryKeys";
+import { useAuthStore } from "../../store/useAuthStore";
+import { colors } from "../../constants/theme";
 
 export default function FindDoctorScreen() {
   const router = useRouter();
   const qc = useQueryClient();
   const { showToast } = useToast();
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const myDoctorId = useAuthStore(st => st.profile?.subscription_status === "active" ? st.profile.doctor_id : undefined);
+  const { data: request } = useDoctorRequest();
   const [requestedIds, setRequestedIds] = useState<Set<number>>(new Set());
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Debounce search input — fire query 400ms after user stops typing
+  const [search, setSearch] = useState("");
+  const [debounced, setDebounced] = useState("");
   useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => setDebouncedSearch(search), 400);
-    return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
+    const timer = setTimeout(() => setDebounced(search.trim()), 400);
+    return () => clearTimeout(timer);
   }, [search]);
 
-  const { data: doctors = [], isLoading, isError, refetch, isFetching } = useQuery({
-    queryKey: QUERY_KEYS.DOCTORS(debouncedSearch || undefined),
-    queryFn: () => listDoctors(debouncedSearch || undefined),
+  const { data: doctors, isError, isRefetching, refetch } = useQuery({
+    queryKey: QUERY_KEYS.DOCTORS(debounced || undefined),
+    queryFn: () => listDoctors(debounced || undefined),
     staleTime: 5 * 60 * 1000, // 5 minutes — doctor list doesn't change often
+    placeholderData: keepPreviousData,
   });
 
   const requestMut = useMutation({
@@ -37,220 +40,82 @@ export default function FindDoctorScreen() {
     onSuccess: (_, id) => {
       setRequestedIds(prev => new Set([...prev, id]));
       qc.invalidateQueries({ queryKey: QUERY_KEYS.REQUEST_STATUS });
-      showToast("Request sent! Your doctor will respond within 24h ⏳", "success");
-      setTimeout(() => router.push("/doctor/connection-status"), 1200);
+      showToast("Request sent", "success");
     },
-    onError: (err: any) => {
-      const msg = err?.response?.data?.detail ?? "Failed to send request";
-      // 409 = already sent; treat gracefully
-      if (err?.response?.status === 409) {
-        showToast("You already sent a request to this doctor", "info");
-      } else {
-        showToast(msg, "error");
-      }
-    },
+    // 409: already sent, or already connected. Nothing went wrong, so don't show it as an error.
+    onError: (err) => showToast(getApiError(err, "Your request wasn't sent. Try again."), httpStatus(err) === 409 ? "info" : "error"),
   });
 
-  return (
-    <View style={s.root}>
-      {/* Header */}
-      <View style={s.header}>
-        <Pressable onPress={() => router.back()} style={s.backBtn} hitSlop={8}>
-          <ChevronLeft size={20} color="#374151" />
-        </Pressable>
-        <Text style={s.title}>Find a Doctor</Text>
-        <Pressable onPress={() => refetch()} hitSlop={8} style={s.refreshBtn}>
-          {isFetching
-            ? <ActivityIndicator size="small" color="#1E7C45" />
-            : <RefreshCcw size={18} color="#6B7280" />}
-        </Pressable>
-      </View>
-
-      {/* Search */}
-      <View style={s.searchWrap}>
-        <Search size={16} color="#9CA3AF" style={s.searchIcon} />
-        <TextInput
-          style={s.searchInput}
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Search by name, specialty, city..."
-          placeholderTextColor="#9CA3AF"
-          autoCapitalize="none"
-          returnKeyType="search"
-        />
-        {search.length > 0 && (
-          <Pressable onPress={() => setSearch("")} hitSlop={8} style={s.clearBtn}>
-            <Text style={s.clearText}>✕</Text>
-          </Pressable>
-        )}
-      </View>
-
-      {/* Status row */}
-      {!isLoading && !isError && (
-        <Text style={s.countText}>
-          {doctors.length === 0
-            ? "No doctors found"
-            : `${doctors.length} doctor${doctors.length === 1 ? "" : "s"} found`}
-        </Text>
-      )}
-
-      {/* Body */}
-      {isLoading ? (
-        <View style={s.center}>
-          <ActivityIndicator size="large" color="#1E7C45" />
-          <Text style={s.loadingText}>Finding doctors near you…</Text>
-        </View>
-      ) : isError ? (
-        <View style={s.center}>
-          <Text style={s.errorEmoji}>⚠️</Text>
-          <Text style={s.errorText}>Could not load doctors</Text>
-          <Pressable onPress={() => refetch()} style={s.retryBtn}>
-            <Text style={s.retryText}>Retry</Text>
-          </Pressable>
-        </View>
-      ) : doctors.length === 0 ? (
-        <View style={s.center}>
-          <Text style={s.errorEmoji}>🔍</Text>
-          <Text style={s.errorText}>
-            {search ? `No results for "${search}"` : "No doctors available right now"}
-          </Text>
-        </View>
-      ) : (
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.scroll}>
-          {doctors.map(doc => (
-            <DoctorCard
-              key={doc.id}
-              doc={doc}
-              requested={requestedIds.has(doc.id)}
-              loading={requestMut.isPending && requestMut.variables === doc.id}
-              onRequest={() => requestMut.mutate(doc.id)}
-            />
-          ))}
-        </ScrollView>
-      )}
-    </View>
-  );
-}
-
-// ─── Doctor Card Component ──────────────────────────────────────────────────
-
-interface CardProps {
-  doc: PublicDoctor;
-  requested: boolean;
-  loading: boolean;
-  onRequest: () => void;
-}
-
-function DoctorCard({ doc, requested, loading, onRequest }: CardProps) {
-  const unavailable = !doc.is_accepting;
-  const fee = null; // Fee is an internal business detail — not shown to patients
-  const exp = doc.experience_years ? `${doc.experience_years} yrs exp` : null;
-  const location = [doc.city, doc.state].filter(Boolean).join(", ");
-  const rating = doc.rating ? Number(doc.rating).toFixed(1) : null;
+  const labelFor = (d: PublicDoctor) =>
+    d.id === myDoctorId ? "Your doctor"
+      : requestedIds.has(d.id) || (request?.status === "pending" && request.doctor_id === d.id) ? "Request sent"
+      : !d.is_accepting ? "Not taking new patients"
+      : null;
 
   return (
-    <View style={s.card}>
-      <View style={s.cardTop}>
-        <View style={s.avatar}><Text style={s.avatarEmoji}>👨‍⚕️</Text></View>
-        <View style={s.cardInfo}>
-          {/* Name row */}
-          <View style={s.nameRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={s.docName}>{doc.name}</Text>
-              {doc.specialization && <Text style={s.docSpec}>{doc.specialization}</Text>}
-            </View>
-            {unavailable && (
-              <View style={s.unavailBadge}><Text style={s.unavailText}>Unavailable</Text></View>
-            )}
-          </View>
+    <View style={t.root}>
+      <BackHeader label="Find a doctor" />
+      {/* Fixed, so the search stays in reach while the list scrolls. */}
+      <View style={t.top}>
+        <SearchBar value={search} onChange={setSearch} placeholder="Name, speciality or city" />
+      </View>
 
-          {/* Location */}
-          {(location || doc.clinic_name) && (
-            <View style={s.locRow}>
-              <MapPin size={11} color="#9CA3AF" />
-              <Text style={s.locText} numberOfLines={1}>
-                {[location, doc.clinic_name].filter(Boolean).join(" · ")}
+      {doctors ? (
+        <FlatList
+          data={doctors}
+          keyExtractor={d => String(d.id)}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={{ paddingBottom: 32 }}
+          refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => refetch()} colors={[colors.teal[700]]} tintColor={colors.teal[700]} />}
+          ListHeaderComponent={doctors.length ? <Text style={[t.note, { paddingTop: 16 }]}>{doctors.length} {doctors.length === 1 ? "doctor" : "doctors"}</Text> : null}
+          ListEmptyComponent={
+            <View style={{ paddingTop: 24 }}>
+              <Text style={t.section}>{debounced ? "No doctors found" : "No doctors yet"}</Text>
+              <Text style={t.note}>
+                {debounced ? `Nothing matches "${debounced}". Try a city or a shorter name.` : "No doctors are listed right now. Try again later."}
               </Text>
             </View>
-          )}
-
-          {/* Meta: rating · exp · fee */}
-          <View style={s.metaRow}>
-            {rating && (
-              <>
-                <View style={s.ratingRow}>
-                  <Star size={12} color="#F59E0B" fill="#F59E0B" />
-                  <Text style={s.rating}>{rating}</Text>
-                  {doc.review_count > 0 && (
-                    <Text style={s.reviews}>({doc.review_count})</Text>
-                  )}
-                </View>
-                <Text style={s.dot}>·</Text>
-              </>
-            )}
-            {exp && <><Text style={s.meta}>{exp}</Text><Text style={s.dot}>·</Text></>}
-            {fee && <Text style={s.fee}>{fee}</Text>}
-          </View>
-
-          {/* CTA button */}
-          <Pressable
-            onPress={onRequest}
-            disabled={unavailable || requested || loading}
-            style={[s.reqBtn, (unavailable || requested) && s.reqBtnDisabled]}
-          >
-            {loading
-              ? <ActivityIndicator color="#fff" size="small" />
-              : <Text style={[s.reqBtnText, (unavailable || requested) && s.reqBtnTextDisabled]}>
-                  {requested ? "Request Sent ✓" : unavailable ? "Not Available" : "Send Request"}
-                </Text>}
-          </Pressable>
-        </View>
-      </View>
+          }
+          renderItem={({ item: d }) => {
+            const blocked = labelFor(d);
+            const place = doctorPlace(d);
+            const record = doctorRecord(d);
+            return (
+              <View style={s.doctor}>
+                <Text style={s.name}>{d.name}</Text>
+                {!!d.specialization && <Text style={r.sub}>{d.specialization}</Text>}
+                {!!record && <Text style={s.line}>{record}</Text>}
+                {!!place && <Text style={r.sub}>{place}</Text>}
+                {blocked ? <Text style={s.blocked}>{blocked}</Text> : (
+                  <View style={{ marginTop: 12 }}>
+                    <Button
+                      label="Send request"
+                      accessibilityLabel={`Send request to ${d.name}`}
+                      haptic
+                      loading={requestMut.isPending && requestMut.variables === d.id}
+                      disabled={requestMut.isPending}
+                      // Skipped if the patient has already left this screen.
+                      onPress={() => requestMut.mutate(d.id, { onSuccess: () => router.push("/doctor/connection-status") })}
+                    />
+                  </View>
+                )}
+              </View>
+            );
+          }}
+        />
+      ) : isError ? (
+        <ErrorState message="The doctors didn't load." onRetry={() => refetch()} />
+      ) : (
+        <ActivityIndicator size="large" color={colors.teal[700]} style={{ marginVertical: 48 }} />
+      )}
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  root:          { flex: 1, backgroundColor: "#F9FAFB" },
-  header:        { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 16, backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#E5E7EB" },
-  backBtn:       { width: 36, height: 36, borderRadius: 18, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center" },
-  refreshBtn:    { width: 36, height: 36, alignItems: "center", justifyContent: "center" },
-  title:         { fontSize: 18, fontWeight: "600", color: "#111827" },
-  searchWrap:    { flexDirection: "row", alignItems: "center", margin: 16, borderWidth: 1.5, borderColor: "#E5E7EB", borderRadius: 12, backgroundColor: "#fff", paddingHorizontal: 14 },
-  searchIcon:    { marginRight: 8 },
-  searchInput:   { flex: 1, height: 44, fontSize: 14, color: "#111827" },
-  clearBtn:      { padding: 4 },
-  clearText:     { fontSize: 14, color: "#9CA3AF" },
-  countText:     { fontSize: 12, color: "#6B7280", marginHorizontal: 20, marginBottom: 8 },
-  scroll:        { paddingHorizontal: 16, paddingBottom: 40 },
-  center:        { flex: 1, alignItems: "center", justifyContent: "center", gap: 12, paddingBottom: 80 },
-  loadingText:   { fontSize: 14, color: "#6B7280" },
-  errorEmoji:    { fontSize: 40 },
-  errorText:     { fontSize: 15, color: "#374151", textAlign: "center" },
-  retryBtn:      { paddingHorizontal: 24, paddingVertical: 10, backgroundColor: "#1E7C45", borderRadius: 99 },
-  retryText:     { color: "#fff", fontWeight: "600", fontSize: 14 },
-  // Card
-  card:          { backgroundColor: "#fff", borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", padding: 16, marginBottom: 12 },
-  cardTop:       { flexDirection: "row", gap: 14 },
-  avatar:        { width: 52, height: 52, borderRadius: 26, backgroundColor: "#F0FDF4", alignItems: "center", justifyContent: "center", flexShrink: 0 },
-  avatarEmoji:   { fontSize: 24 },
-  cardInfo:      { flex: 1, gap: 6 },
-  nameRow:       { flexDirection: "row", alignItems: "flex-start" },
-  docName:       { fontSize: 15, fontWeight: "600", color: "#111827" },
-  docSpec:       { fontSize: 12, color: "#6B7280" },
-  unavailBadge:  { backgroundColor: "#F3F4F6", borderRadius: 99, paddingHorizontal: 8, paddingVertical: 3 },
-  unavailText:   { fontSize: 11, color: "#6B7280" },
-  locRow:        { flexDirection: "row", alignItems: "center", gap: 4 },
-  locText:       { fontSize: 12, color: "#6B7280", flex: 1 },
-  metaRow:       { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
-  ratingRow:     { flexDirection: "row", alignItems: "center", gap: 3 },
-  rating:        { fontSize: 12, fontWeight: "600", color: "#374151" },
-  reviews:       { fontSize: 11, color: "#9CA3AF" },
-  dot:           { fontSize: 12, color: "#9CA3AF" },
-  meta:          { fontSize: 12, color: "#374151" },
-  fee:           { fontSize: 12, fontWeight: "600", color: "#1E7C45" },
-  reqBtn:        { height: 38, borderRadius: 99, backgroundColor: "#1E7C45", alignItems: "center", justifyContent: "center", marginTop: 4 },
-  reqBtnDisabled:{ backgroundColor: "#F3F4F6" },
-  reqBtnText:    { fontSize: 13, fontWeight: "600", color: "#fff" },
-  reqBtnTextDisabled: { color: "#9CA3AF" },
+  doctor:  { paddingHorizontal: 20, paddingVertical: 18, borderBottomWidth: 1, borderBottomColor: colors.teal[200] },
+  name:    { fontSize: 20, fontFamily: "Inter_600SemiBold", color: colors.teal[900] },
+  line:    { fontSize: 15, lineHeight: 21, fontFamily: "Inter_400Regular", color: colors.teal[900], marginTop: 8 },
+  blocked: { fontSize: 15, fontFamily: "Inter_600SemiBold", color: colors.teal.muted, marginTop: 14 },
 });

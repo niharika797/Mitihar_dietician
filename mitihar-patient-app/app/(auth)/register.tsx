@@ -4,7 +4,7 @@ import {
   ScrollView, StyleSheet, ActivityIndicator, Linking,
 } from "react-native";
 import { useRouter } from "expo-router";
-import { ChevronLeft, Eye, EyeOff, Plus } from "lucide-react-native";
+import { ChevronLeft, Eye, EyeOff, Plus } from "../../lib/icons";
 import { useMutation } from "@tanstack/react-query";
 import { storage } from "../../lib/storage";
 import { useAuthStore } from "../../store/useAuthStore";
@@ -229,7 +229,7 @@ export default function RegisterScreen() {
 
 const s = StyleSheet.create({
   root:               { flex: 1, backgroundColor: "#fff" },
-  scroll:             { padding: 24, paddingTop: 48, flexGrow: 1 },
+  scroll:             { padding: 24, paddingTop: 24, flexGrow: 1 },
   backBtn:            { width: 36, height: 36, borderRadius: 18, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center", marginBottom: 20 },
   heading:            { fontSize: 24, fontWeight: "700", color: "#111827", marginBottom: 4 },
   sub:                { fontSize: 14, color: "#6B7280", marginBottom: 24 },

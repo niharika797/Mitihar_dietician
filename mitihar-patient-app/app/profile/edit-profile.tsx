@@ -1,139 +1,118 @@
 import React, { useState } from "react";
-import {
-  View, Text, TextInput, ScrollView, Pressable, StyleSheet, ActivityIndicator,
-} from "react-native";
+import { KeyboardAvoidingView, ScrollView, StyleSheet, Text, TextInput, View, type TextInputProps } from "react-native";
 import { useRouter } from "expo-router";
-import { ChevronLeft } from "lucide-react-native";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { updateProfile } from "../../services/profile";
 import { useAuthStore } from "../../store/useAuthStore";
-import { useToast } from "../../components/shared";
+import { Button, useToast } from "../../components/shared";
+import { r } from "../../components/MealRow";
+import { BackHeader, t } from "../../components/TealTop";
 import { QUERY_KEYS } from "../../lib/queryKeys";
 import { getApiError } from "../../lib/getApiError";
+import { colors } from "../../constants/theme";
+
+function Field({ label, hint, error, unit, ...input }: TextInputProps & { label: string; hint?: string; error?: string; unit?: string }) {
+  return (
+    <View style={s.field}>
+      <Text style={r.title}>{label}</Text>
+      <View style={[s.box, !!error && { borderColor: colors.error }]}>
+        <TextInput {...input} style={s.input} accessibilityLabel={unit ? `${label} in kilograms` : label} />
+        {!!unit && <Text style={r.sub}>{unit}</Text>}
+      </View>
+      {error ? <Text style={s.error} accessibilityLiveRegion="polite">{error}</Text> : !!hint && <Text style={r.sub}>{hint}</Text>}
+    </View>
+  );
+}
 
 export default function EditProfileScreen() {
   const router = useRouter();
   const qc = useQueryClient();
   const { showToast } = useToast();
-  const profile = useAuthStore(s => s.profile);
-  const setProfile = useAuthStore(s => s.setProfile);
+  const profile = useAuthStore(st => st.profile);
+  const setProfile = useAuthStore(st => st.setProfile);
 
-  const [name,         setName]         = useState(profile?.name ?? "");
-  const [phone,        setPhone]        = useState(profile?.phone ?? "");
-  const [weight,       setWeight]       = useState(String(profile?.weight_kg ?? ""));
-  const [targetWeight, setTargetWeight] = useState(String(profile?.target_weight_kg ?? ""));
+  const [name, setName] = useState(profile?.name ?? "");
+  const [weight, setWeight] = useState(profile?.weight_kg ? String(profile.weight_kg) : "");
 
-  const hasChanges =
-    name         !== (profile?.name ?? "")                          ||
-    phone        !== (profile?.phone ?? "")                         ||
-    parseFloat(weight)       !== profile?.weight_kg                 ||
-    parseFloat(targetWeight) !== profile?.target_weight_kg;
+  const newName = name.trim();
+  const newWeight = Number(weight.replace(",", "."));
+  const nameChanged = newName !== (profile?.name ?? "");
+  const weightChanged = weight.trim() === "" ? !!profile?.weight_kg : newWeight !== profile?.weight_kg;
+  const nameError = newName ? undefined : "Enter your name";
+  // Same limits as the Progress tab.
+  const weightError = weightChanged && !(newWeight >= 20 && newWeight <= 300) ? "Enter a weight from 20 to 300 kg" : undefined;
 
   const saveMut = useMutation({
     mutationFn: () => updateProfile({
-      name,
-      phone: phone || undefined,
-      weight_kg:        parseFloat(weight)       || undefined,
-      target_weight_kg: parseFloat(targetWeight) || undefined,
+      ...(nameChanged && { name: newName }),
+      ...(weightChanged && { weight_kg: newWeight }),
     }),
     onSuccess: (updated) => {
       setProfile(updated);
       qc.invalidateQueries({ queryKey: QUERY_KEYS.ME });
-      showToast("Profile updated! ✅", "success");
-      router.back();
+      qc.invalidateQueries({ queryKey: QUERY_KEYS.PROGRESS }); // the weight history and calorie target follow the weight
+      showToast("Profile saved", "success");
     },
-    onError: (err) => showToast(getApiError(err, "Failed to save changes"), "error"),
   });
+  const edit = (set: (v: string) => void) => (v: string) => { set(v); saveMut.reset(); };
 
   return (
-    <View style={s.root}>
-      <View style={s.header}>
-        <Pressable onPress={() => router.back()} style={s.backBtn} hitSlop={8}>
-          <ChevronLeft size={20} color="#374151" />
-        </Pressable>
-        <Text style={s.title}>Edit Profile</Text>
-        <View style={{ width: 36 }} />
-      </View>
+    <View style={t.root}>
+      <BackHeader label="Profile" />
+      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 32 }}>
+          <View style={t.top}>
+            <Text style={t.title} accessibilityRole="header">Edit profile</Text>
+          </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.scroll}>
-        <Text style={s.sectionLabel}>PERSONAL DETAILS</Text>
+          <Field label="Name" value={name} onChangeText={edit(setName)} maxLength={100} autoComplete="name" autoCapitalize="words" editable={!saveMut.isPending} error={nameError} />
+          <Field
+            label="Weight"
+            unit="kg"
+            value={weight}
+            onChangeText={edit(setWeight)}
+            keyboardType="decimal-pad"
+            maxLength={6}
+            editable={!saveMut.isPending}
+            error={weightError}
+            hint="You can change it once every 28 days."
+          />
 
-        <View style={s.field}>
-          <Text style={s.label}>Full Name</Text>
-          <TextInput style={s.input} value={name} onChangeText={setName} placeholder="Your name" placeholderTextColor="#9CA3AF" />
-        </View>
+          <View style={s.save}>
+            {saveMut.isError && (
+              <Text style={s.error} accessibilityLiveRegion="polite">{getApiError(saveMut.error, "Your changes weren't saved. Try again.")}</Text>
+            )}
+            <Button
+              label="Save changes"
+              haptic
+              loading={saveMut.isPending}
+              disabled={!(nameChanged || weightChanged) || !!nameError || !!weightError}
+              onPress={() => saveMut.mutate(undefined, { onSuccess: () => router.back() })}
+            />
+          </View>
 
-        <View style={s.field}>
-          <Text style={s.label}>Email Address</Text>
-          <TextInput style={[s.input, s.inputLocked]} value={profile?.email ?? ""} editable={false} />
-          <Text style={s.hint}>Email cannot be changed</Text>
-        </View>
-
-        <View style={s.field}>
-          <Text style={s.label}>Phone Number</Text>
-          <TextInput style={s.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="+91 XXXXX XXXXX" placeholderTextColor="#9CA3AF" />
-        </View>
-
-        <View style={s.divider} />
-        <Text style={s.sectionLabel}>HEALTH METRICS</Text>
-
-        <View style={s.row}>
-          <View style={[s.field, { flex: 1 }]}>
-            <Text style={s.label}>Current Weight</Text>
-            <View style={s.unitWrap}>
-              <TextInput style={[s.input, { paddingRight: 40 }]} value={weight} onChangeText={setWeight} keyboardType="decimal-pad" placeholder="70" placeholderTextColor="#9CA3AF" />
-              <Text style={s.unit}>kg</Text>
+          <Text style={t.section} accessibilityRole="header">Can't be changed here</Text>
+          <View style={r.row} accessible>
+            <View style={{ flex: 1 }}>
+              <Text style={r.title}>Email</Text>
+              <Text style={r.sub}>{profile?.email ?? "Not set"}</Text>
             </View>
           </View>
-          <View style={[s.field, { flex: 1 }]}>
-            <Text style={s.label}>Target Weight</Text>
-            <View style={s.unitWrap}>
-              <TextInput style={[s.input, { paddingRight: 40 }]} value={targetWeight} onChangeText={setTargetWeight} keyboardType="decimal-pad" placeholder="65" placeholderTextColor="#9CA3AF" />
-              <Text style={s.unit}>kg</Text>
-            </View>
+          {/* The server ignores target_weight_kg and phone in PUT /users/me, so neither is a field. */}
+          <View style={r.row} accessible>
+            <Text style={[r.title, { flex: 1 }]}>Goal weight</Text>
+            <Text style={r.value}>{profile?.target_weight_kg ? `${profile.target_weight_kg} kg` : "Not set"}</Text>
           </View>
-        </View>
-
-        {parseFloat(weight) !== profile?.weight_kg && (
-          <View style={s.warningBox}>
-            <Text style={s.warningText}>⚠️ Updating your weight will recalculate your daily calorie target.</Text>
-          </View>
-        )}
-
-        <Pressable
-          style={[s.saveBtn, !hasChanges && s.saveBtnDisabled]}
-          onPress={() => saveMut.mutate()}
-          disabled={!hasChanges || saveMut.isPending}
-        >
-          {saveMut.isPending
-            ? <ActivityIndicator color="#fff" />
-            : <Text style={[s.saveBtnText, !hasChanges && s.saveBtnTextDisabled]}>Save Changes</Text>}
-        </Pressable>
-      </ScrollView>
+        </ScrollView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  root:               { flex: 1, backgroundColor: "#F9FAFB" },
-  header:             { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 16, backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#E5E7EB" },
-  backBtn:            { width: 36, height: 36, borderRadius: 18, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center" },
-  title:              { fontSize: 18, fontWeight: "600", color: "#111827" },
-  scroll:             { padding: 20, gap: 16 },
-  sectionLabel:       { fontSize: 11, fontWeight: "600", color: "#374151", letterSpacing: 1 },
-  field:              { gap: 6 },
-  label:              { fontSize: 14, fontWeight: "500", color: "#374151" },
-  input:              { height: 52, borderRadius: 12, borderWidth: 1.5, borderColor: "#E5E7EB", paddingHorizontal: 16, fontSize: 14, color: "#111827", backgroundColor: "#fff" },
-  inputLocked:        { backgroundColor: "#F9FAFB", color: "#9CA3AF" },
-  hint:               { fontSize: 12, color: "#9CA3AF" },
-  divider:            { height: 1, backgroundColor: "#E5E7EB" },
-  row:                { flexDirection: "row", gap: 12 },
-  unitWrap:           { position: "relative" },
-  unit:               { position: "absolute", right: 14, top: 16, fontSize: 13, color: "#6B7280" },
-  warningBox:         { backgroundColor: "#FEF3C7", borderWidth: 1, borderColor: "#FCD34D", borderRadius: 8, padding: 12 },
-  warningText:        { fontSize: 12, color: "#92400E" },
-  saveBtn:            { height: 52, borderRadius: 26, backgroundColor: "#1E7C45", alignItems: "center", justifyContent: "center", marginTop: 8 },
-  saveBtnDisabled:    { backgroundColor: "#E5E7EB" },
-  saveBtnText:        { fontSize: 16, fontWeight: "600", color: "#fff" },
-  saveBtnTextDisabled:{ color: "#9CA3AF" },
+  field: { paddingHorizontal: 20, paddingTop: 20, gap: 6 },
+  box:   { flexDirection: "row", alignItems: "center", minHeight: 52, borderRadius: 14, borderWidth: 1.5, borderColor: colors.teal[400], paddingHorizontal: 16 },
+  input: { flex: 1, minHeight: 50, paddingVertical: 8, fontSize: 16, fontFamily: "Inter_400Regular", color: colors.teal[900] },
+  error: { fontSize: 13, lineHeight: 18, fontFamily: "Inter_400Regular", color: colors.error },
+  save:  { paddingHorizontal: 20, paddingTop: 20, gap: 10 },
 });

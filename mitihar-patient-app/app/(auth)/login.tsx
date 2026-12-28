@@ -4,7 +4,7 @@ import {
   ScrollView, StyleSheet, ActivityIndicator,
 } from "react-native";
 import { useRouter } from "expo-router";
-import { Eye, EyeOff } from "lucide-react-native";
+import { Eye, EyeOff } from "../../lib/icons";
 import { useMutation } from "@tanstack/react-query";
 import { useAuthStore } from "../../store/useAuthStore";
 import { useToast } from "../../components/shared";
@@ -190,7 +190,7 @@ export default function LoginScreen() {
 
 const s = StyleSheet.create({
   root:              { flex: 1, backgroundColor: "#fff" },
-  scroll:            { padding: 24, paddingTop: 48, flexGrow: 1 },
+  scroll:            { padding: 24, paddingTop: 24, flexGrow: 1 },
   logoBlock:         { alignItems: "center", marginBottom: 36 },
   logoWrap:          { width: 80, height: 80, borderRadius: 20, backgroundColor: "#F0FDF4", alignItems: "center", justifyContent: "center", marginBottom: 12 },
   appName:           { fontSize: 24, fontWeight: "700", color: "#1E7C45" },

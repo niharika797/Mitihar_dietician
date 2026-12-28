@@ -4,12 +4,13 @@ import {
   ActivityIndicator, Modal,
 } from "react-native";
 import { useRouter } from "expo-router";
-import { ChevronLeft, Plus } from "lucide-react-native";
+import { ChevronLeft, Plus } from "../../lib/icons";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { getWeightHistory, logWeight } from "../../services/progress";
 import { useProgressStore } from "../../store/useProgressStore";
 import { useToast } from "../../components/shared";
 import { QUERY_KEYS } from "../../lib/queryKeys";
+import { localDate } from "../../lib/localDate";
 import { getApiError } from "../../lib/getApiError";
 import type { WeightEntry } from "../../types";
 
@@ -30,7 +31,7 @@ export default function WeightLogScreen() {
   const logMut = useMutation({
     mutationFn: () => logWeight(parseFloat(input)),
     onSuccess: () => {
-      const entry: WeightEntry = { date: new Date().toISOString().slice(0, 10), weight_kg: parseFloat(input) };
+      const entry: WeightEntry = { date: localDate(), weight_kg: parseFloat(input) };
       appendWeightEntry(entry);
       qc.invalidateQueries({ queryKey: QUERY_KEYS.WEIGHT_HISTORY(90) });
       showToast("Weight logged! 💪", "success");

@@ -21,6 +21,7 @@
     "expo-auth-session": "~55.0.17",
     "expo-build-properties": "~55.0.16",
     "expo-constants": "~55.0.17",
+    "expo-dev-client": "~55.0.41",
     "expo-font": "~55.0.8",
     "expo-haptics": "~55.0.16",
     "expo-image": "~55.0.11",

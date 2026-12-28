@@ -1,336 +1,207 @@
 import React, { useState } from "react";
-import {
-  View, Text, ScrollView, Pressable, StyleSheet,
-  ActivityIndicator, LayoutAnimation, UIManager, Platform,
-} from "react-native";
-import { useRouter, useLocalSearchParams } from "expo-router";
-import { ChevronLeft, ChevronDown } from "lucide-react-native";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useLocalSearchParams, useRouter } from "expo-router";
+import { useQuery } from "@tanstack/react-query";
+import * as Haptics from "expo-haptics";
+import { ChevronDown } from "../../lib/icons";
 import { QUERY_KEYS } from "../../lib/queryKeys";
-import { confirmMealChoice, getDailyChoices, getComboDetails } from "../../services/meals";
-import { useToast } from "../../components/shared";
+import { getComboDetails, getDailyChoices } from "../../services/meals";
+import { AnimatedPressable } from "../../components/shared";
+import { r } from "../../components/MealRow";
+import { names, useConfirmMeal, type BowlSize } from "../../components/NextMealHero";
+import { BackHeader, t } from "../../components/TealTop";
+import { colors } from "../../constants/theme";
 import type { WeeklyComboV2 } from "../../types";
 
-if (Platform.OS === "android") {
-  UIManager.setLayoutAnimationEnabledExperimental?.(true);
-}
-
-const BOWL_FACTORS: Record<"S" | "M" | "L", number> = { S: 0.75, M: 1.0, L: 1.25 };
-const BOWL_DB_MAP: Record<"S" | "M" | "L", string> = { S: "small", M: "medium", L: "large" };
-const BOWL_LABELS: Record<"S" | "M" | "L", string> = {
-  S: "Small bowl · 75% of standard",
-  M: "Medium bowl · Standard serving",
-  L: "Large bowl · 125% of standard",
-};
+// Must match BOWL_FACTORS in the server's meal_plan.py.
+const SIZES: { size: BowlSize; label: string; factor: number }[] = [
+  { size: "small",  label: "Small",  factor: 0.75 },
+  { size: "medium", label: "Medium", factor: 1 },
+  { size: "large",  label: "Large",  factor: 1.25 },
+];
 
 const SLOT_LABELS: Record<string, string> = {
-  main_dish:    "Main Dish",
-  grain:        "Grain",
-  dal_protein:  "Dal & Protein",
-  sabzi:        "Vegetable",
-  accompaniment:"Side",
-  beverage:     "Beverage",
-  snack_item:   "Snack",
+  main_dish:     "Main dish",
+  grain:         "Grain",
+  dal_protein:   "Dal and protein",
+  sabzi:         "Vegetable",
+  accompaniment: "Side",
+  beverage:      "Drink",
+  snack_item:    "Snack",
 };
 
 function gramsToLabel(g: number): string {
   if (g <= 2)   return "a pinch";
   if (g <= 10)  return "1 tsp";
   if (g <= 25)  return "1 tbsp";
-  if (g <= 60)  return "small";
-  if (g <= 130) return "medium";
-  if (g <= 220) return "large";
-  return "generous";
+  if (g <= 60)  return "a small amount";
+  if (g <= 130) return "a medium amount";
+  if (g <= 220) return "a large amount";
+  return "a generous amount";
 }
 
 export default function ComboDetailScreen() {
   const router = useRouter();
-  const qc = useQueryClient();
-  const { showToast } = useToast();
-
   const params = useLocalSearchParams<{ combo: string; date: string; mealType: string }>();
   const combo: WeeklyComboV2 = JSON.parse(params.combo ?? "{}");
   const date = params.date ?? "";
   const mealType = params.mealType ?? "";
 
-  const [bowlSize, setBowlSize] = useState<"S" | "M" | "L">("M");
-  const bowlFactor = BOWL_FACTORS[bowlSize];
+  const [size, setSize] = useState<BowlSize>("medium");
+  const factor = SIZES.find(x => x.size === size)!.factor;
+  const [openDish, setOpenDish] = useState<number | null>(null);
 
-  const [expandedDish, setExpandedDish] = useState<number | null>(null);
-
-  const { data: dailyChoices } = useQuery({
+  const { data: dailyChoices, isFetching: choicesFetching, refetch: refetchChoices } = useQuery({
     queryKey: QUERY_KEYS.DAILY_CHOICES(date),
     queryFn: () => getDailyChoices(date),
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60 * 2,
   });
+  const alreadyChosen = dailyChoices?.choices.some(c => c.meal_type === mealType);
 
-  const { data: comboDetail, isLoading: detailLoading } = useQuery({
+  const { data: detail, isFetching: detailFetching, refetch: refetchDetail } = useQuery({
     queryKey: ["combo-detail", combo.combo_id],
     queryFn: () => getComboDetails(combo.combo_id),
     staleTime: 1000 * 60 * 10,
     enabled: !!combo.combo_id,
   });
+  const detailFor = (id: number) => detail?.dishes.find(d => d.food_item_id === id);
+  const hasIngredients = combo.dishes.some(d => detailFor(d.food_item_id)?.ingredients.length);
 
-  const confirmMut = useMutation({
-    mutationFn: () =>
-      confirmMealChoice({
-        food_item_ids: combo.dishes.map(d => d.food_item_id),
-        date,
-        meal_type: mealType,
-        weekly_combo_id: combo.combo_id,
-        bowl_size: BOWL_DB_MAP[bowlSize],
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY });
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.DAILY_CHOICES(date) });
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.WEEK_PLAN });
-      // Confirming deducts pantry stock, which moves both of these.
-      qc.invalidateQueries({ queryKey: ["meal-plan", "pantry"] });
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.SHOPPING_LIST });
-      showToast("Combo confirmed!", "success");
-      setTimeout(() => router.back(), 800);
-    },
-    onError: () => showToast("Failed to confirm. Try again.", "error"),
-  });
-
-  // Determine confirm button state
-  const slotChoice = dailyChoices?.choices.find(c => c.meal_type === mealType);
-  const isThisComboConfirmed = slotChoice?.weekly_combo_id === combo.combo_id;
-  const isOtherComboConfirmed = !!(slotChoice && slotChoice.weekly_combo_id !== combo.combo_id);
-
-  const scaledTotal = Math.round((combo.total_calories ?? 0) * bowlFactor);
-
-  const toggleDish = (dishId: number) => {
-    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setExpandedDish(prev => (prev === dishId ? null : dishId));
-  };
+  const confirm = useConfirmMeal(mealType, date);
+  const { main, sides } = names(combo.dishes);
 
   return (
-    <View style={s.root}>
+    <View style={t.root}>
+      <BackHeader label={mealType} />
 
-      {/* Header */}
-      <View style={s.header}>
-        <Pressable onPress={() => router.back()} style={s.backBtn} hitSlop={8}>
-          <ChevronLeft size={20} color="#374151" />
-        </Pressable>
-        <View style={s.headerCenter}>
-          <Text style={s.headerType}>{mealType.toUpperCase()} · OPTION {(combo.combo_index ?? 0) + 1}</Text>
-          <Text style={s.headerSub}>{combo.dishes.length} dishes · ~{scaledTotal} kcal</Text>
-        </View>
-        <View style={{ width: 36 }} />
-      </View>
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
+        <View style={t.top}>
+          <Text style={t.title} accessibilityRole="header">{main}</Text>
+          {!!sides && <Text style={t.sub}>with {sides}</Text>}
+          {combo.contains_doctor_pick && <Text style={[t.sub, { color: colors.teal.lime }]}>Doctor's pick</Text>}
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.scroll}>
-
-        {/* Doctor's pick badge */}
-        {combo.contains_doctor_pick && (
-          <View style={s.doctorBadge}>
-            <Text style={s.doctorBadgeText}>🩺 Doctor's recommended combo</Text>
-          </View>
-        )}
-
-        {/* Bowl size selector */}
-        <View style={s.bowlSection}>
-          <Text style={s.sectionLabel}>SERVING SIZE</Text>
-          <View style={s.pillRow}>
-            {(["S", "M", "L"] as const).map(size => (
-              <Pressable
-                key={size}
-                style={[s.pill, bowlSize === size && s.pillSelected]}
-                onPress={() => setBowlSize(size)}
-              >
-                <Text style={[s.pillText, bowlSize === size && s.pillTextSelected]}>{size}</Text>
-              </Pressable>
-            ))}
-          </View>
-          <Text style={s.bowlHint}>{BOWL_LABELS[bowlSize]}</Text>
-        </View>
-
-        {/* Total calories */}
-        <View style={s.totalCard}>
-          <Text style={s.totalLabel}>TOTAL</Text>
-          <View style={s.totalRow}>
-            <Text style={s.totalCal}>{scaledTotal}</Text>
-            <Text style={s.totalUnit}>kcal</Text>
+          <View style={s.sizes} accessibilityRole="radiogroup" accessibilityLabel="Serving size">
+            {SIZES.map(x => {
+              const on = x.size === size;
+              return (
+                <Pressable
+                  key={x.size}
+                  onPress={() => { Haptics.selectionAsync(); setSize(x.size); }}
+                  disabled={confirm.isPending}
+                  style={[s.size, on && { backgroundColor: "#fff" }]}
+                  accessibilityRole="radio"
+                  accessibilityState={{ checked: on }}
+                >
+                  <Text style={[s.sizeName, on && { color: colors.teal[900] }]}>{x.label}</Text>
+                  <Text style={[s.sizeKcal, on && { color: colors.teal.muted }]}>
+                    {Math.round(combo.total_calories * x.factor)} kcal
+                  </Text>
+                </Pressable>
+              );
+            })}
           </View>
         </View>
 
-        {/* Dishes */}
-        <Text style={s.sectionLabel}>DISHES</Text>
-        {detailLoading ? (
-          <ActivityIndicator style={{ marginTop: 16 }} color="#1E7C45" />
-        ) : (
-          combo.dishes.map(dish => {
-            const detail = comboDetail?.dishes.find(d => d.food_item_id === dish.food_item_id);
-            const isPinned = combo.pinned_dish_ids.includes(dish.food_item_id);
-            const scaledCal = Math.round(dish.calories * bowlFactor);
-            const scaledProtein = detail ? Math.round(detail.protein * bowlFactor) : null;
-            const scaledCarbs = detail ? Math.round(detail.carbs * bowlFactor) : null;
-            const scaledFat = detail ? Math.round(detail.fat * bowlFactor) : null;
-            const ingredients = detail?.ingredients ?? [];
-            const isExpanded = expandedDish === dish.food_item_id;
-
+        <View style={{ paddingTop: 8 }}>
+          {combo.dishes.map(dish => {
+            const d = detailFor(dish.food_item_id);
+            const ingredients = d?.ingredients ?? [];
+            const open = openDish === dish.food_item_id && ingredients.length > 0;
+            const pinned = combo.pinned_dish_ids.includes(dish.food_item_id);
             return (
-              <View key={dish.food_item_id} style={s.dishCard}>
-                <View style={s.dishTop}>
-                  <View style={{ flex: 1, marginRight: 8 }}>
-                    <Text style={s.dishName}>{dish.recipe_name}</Text>
-                    <View style={s.badgeRow}>
-                      <View style={s.slotTag}>
-                        <Text style={s.slotTagText}>{SLOT_LABELS[dish.slot_type] ?? dish.slot_type}</Text>
-                      </View>
-                      {isPinned && (
-                        <View style={s.pinBadge}>
-                          <Text style={s.pinBadgeText}>🩺 Doctor's pick</Text>
-                        </View>
-                      )}
+              <View key={dish.food_item_id}>
+                <Pressable
+                  style={[r.row, open && { borderBottomWidth: 0 }]}
+                  disabled={!ingredients.length}
+                  onPress={() => setOpenDish(open ? null : dish.food_item_id)}
+                  android_ripple={{ color: colors.teal[200] }}
+                  accessibilityRole={ingredients.length ? "button" : undefined}
+                  accessibilityState={ingredients.length ? { expanded: open } : undefined}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={r.title}>{dish.recipe_name}</Text>
+                    <Text style={r.sub}>
+                      {SLOT_LABELS[dish.slot_type] ?? "Dish"}{pinned ? ", doctor's pick" : ""}
+                    </Text>
+                    {d && (
+                      <Text style={r.sub}>
+                        Protein {Math.round(d.protein * factor)} g, carbs {Math.round(d.carbs * factor)} g, fat {Math.round(d.fat * factor)} g
+                      </Text>
+                    )}
+                  </View>
+                  <Text style={r.value}>{Math.round(dish.calories * factor)}</Text>
+                  {ingredients.length > 0 && (
+                    <View style={open && { transform: [{ rotate: "180deg" }] }}>
+                      <ChevronDown size={18} color={colors.teal.muted} />
                     </View>
-                  </View>
-                  <View style={s.dishCalBlock}>
-                    <Text style={s.dishCal}>{scaledCal}</Text>
-                    <Text style={s.dishCalUnit}>kcal</Text>
-                  </View>
-                </View>
-
-                {/* Macros — shown if detail endpoint returned them */}
-                {scaledProtein !== null ? (
-                  <View style={s.macroPills}>
-                    {[
-                      { label: "P", val: scaledProtein },
-                      { label: "C", val: scaledCarbs! },
-                      { label: "F", val: scaledFat! },
-                    ].map(m => (
-                      <View key={m.label} style={s.macroPill}>
-                        <Text style={s.macroPillVal}>{m.val}g</Text>
-                        <Text style={s.macroPillLabel}>{m.label}</Text>
+                  )}
+                </Pressable>
+                {open && (
+                  <View style={s.ingredients}>
+                    {ingredients.map((ing, i) => (
+                      <View key={`${ing.name}-${i}`} style={s.ingredient}>
+                        <Text style={[s.ingredientText, { flex: 1 }]}>{ing.name}</Text>
+                        <Text style={[s.ingredientText, { color: colors.teal.muted }]}>{gramsToLabel(ing.amount_g)}</Text>
                       </View>
                     ))}
                   </View>
-                ) : null}
-
-                {/* Ingredients */}
-                {ingredients.length > 0 ? (
-                  <>
-                    <Pressable onPress={() => toggleDish(dish.food_item_id)} style={s.ingredToggle}>
-                      <Text style={s.ingredToggleText}>INGREDIENTS</Text>
-                      <View style={isExpanded ? s.chevronOpen : undefined}>
-                        <ChevronDown size={13} color="#9CA3AF" />
-                      </View>
-                    </Pressable>
-                    {isExpanded && (
-                      <View style={s.ingredList}>
-                        {ingredients.map(ing => (
-                          <View key={ing.name} style={s.ingredRow}>
-                            <Text style={s.ingredName}>{ing.name}</Text>
-                            <View style={s.ingredPill}>
-                              <Text style={s.ingredPillText}>{gramsToLabel(ing.amount_g)}</Text>
-                            </View>
-                          </View>
-                        ))}
-                      </View>
-                    )}
-                  </>
-                ) : !detailLoading ? (
-                  <Text style={s.ingredPlaceholder}>Ingredient details coming soon</Text>
-                ) : null}
+                )}
               </View>
             );
-          })
-        )}
+          })}
+
+          {detailFetching && !detail ? (
+            <ActivityIndicator color={colors.teal[700]} style={{ marginVertical: 24 }} />
+          ) : !detail ? (
+            <Pressable style={s.note} onPress={() => refetchDetail()} accessibilityRole="button">
+              <Text style={r.sub}>The ingredients didn't load.</Text>
+              <Text style={r.action}>Try again</Text>
+            </Pressable>
+          ) : !hasIngredients && (
+            <View style={s.note}><Text style={r.sub}>No ingredients listed for this meal yet.</Text></View>
+          )}
+        </View>
       </ScrollView>
 
-      {/* Sticky confirm button */}
       <View style={s.footer}>
-        {isThisComboConfirmed ? (
-          <View style={[s.confirmBtn, s.confirmBtnConfirmed]}>
-            <Text style={s.confirmBtnText}>✓ Already chosen — {bowlSize} bowl</Text>
-          </View>
-        ) : isOtherComboConfirmed ? (
-          <View style={[s.confirmBtn, s.confirmBtnDisabled]}>
-            <Text style={[s.confirmBtnText, { color: "#6B7280" }]}>Another combo chosen for {mealType}</Text>
-          </View>
+        {/* Never save before the day's choices are known: it would overwrite one. */}
+        {!dailyChoices ? (
+          <AnimatedPressable style={s.cta} disabled={choicesFetching} onPress={() => refetchChoices()} accessibilityRole="button">
+            {choicesFetching ? <ActivityIndicator color="#fff" /> : <Text style={s.ctaText}>Couldn't check your meals. Try again</Text>}
+          </AnimatedPressable>
+        ) : alreadyChosen && !confirm.isPending && !confirm.isSuccess ? (
+          <Text style={s.chosen}>You've already chosen {mealType.toLowerCase()}. Go back to change it.</Text>
         ) : (
-          <Pressable
-            style={[s.confirmBtn, confirmMut.isPending && s.confirmBtnDisabled]}
-            onPress={() => confirmMut.mutate()}
-            disabled={confirmMut.isPending}
+          <AnimatedPressable
+            style={s.cta}
+            disabled={confirm.isPending || confirm.isSuccess}
+            onPress={() => {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              confirm.mutate({ combo, bowlSize: size }, { onSuccess: () => router.back() });
+            }}
+            accessibilityRole="button"
           >
-            {confirmMut.isPending
+            {confirm.isPending
               ? <ActivityIndicator color="#fff" />
-              : <Text style={s.confirmBtnText}>Confirm this combo</Text>}
-          </Pressable>
+              : <Text style={s.ctaText} numberOfLines={1}>Choose {size} {main}</Text>}
+          </AnimatedPressable>
         )}
       </View>
-
     </View>
   );
 }
 
-const G  = "#1E7C45";
-const GL = "#EDF7F1";
-const GD = "#166534";
-const BD = "#E8EDE8";
-const BG = "#F8F9F6";
-
 const s = StyleSheet.create({
-  root:         { flex: 1, backgroundColor: BG },
-
-  header:       { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingTop: 52, paddingBottom: 14, backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: BD },
-  backBtn:      { width: 36, height: 36, borderRadius: 18, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center" },
-  headerCenter: { flex: 1, alignItems: "center" },
-  headerType:   { fontSize: 12, fontWeight: "800", color: G, letterSpacing: 2 },
-  headerSub:    { fontSize: 11, color: "#9CA3AF", marginTop: 2 },
-
-  scroll:       { padding: 16, paddingBottom: 36 },
-
-  doctorBadge:     { backgroundColor: "#FEF3C7", borderRadius: 10, paddingHorizontal: 14, paddingVertical: 8, marginBottom: 14, borderWidth: 1, borderColor: "#FDE68A" },
-  doctorBadgeText: { fontSize: 13, color: "#92400E", fontWeight: "600" },
-
-  bowlSection:  { backgroundColor: "#fff", borderRadius: 14, padding: 14, borderWidth: 1, borderColor: BD, marginBottom: 12 },
-  sectionLabel: { fontSize: 10, fontWeight: "700", color: "#9CA3AF", letterSpacing: 1.5, marginBottom: 10 },
-  pillRow:      { flexDirection: "row", gap: 10, marginBottom: 8 },
-  pill:         { flex: 1, height: 40, borderRadius: 20, borderWidth: 1.5, borderColor: "#E5E7EB", alignItems: "center", justifyContent: "center", backgroundColor: "#F9FAFB" },
-  pillSelected: { backgroundColor: G, borderColor: G },
-  pillText:     { fontSize: 15, fontWeight: "700", color: "#374151" },
-  pillTextSelected: { color: "#fff" },
-  bowlHint:     { fontSize: 11, color: "#6B7280", textAlign: "center" },
-
-  totalCard:    { backgroundColor: GL, borderRadius: 14, padding: 16, borderWidth: 1, borderColor: "#D1FAE5", marginBottom: 14, alignItems: "center" },
-  totalLabel:   { fontSize: 9, fontWeight: "700", color: GD, letterSpacing: 1.5, marginBottom: 4 },
-  totalRow:     { flexDirection: "row", alignItems: "baseline", gap: 3 },
-  totalCal:     { fontSize: 42, fontWeight: "800", color: "#111827", lineHeight: 48 },
-  totalUnit:    { fontSize: 14, color: "#6B7280", fontWeight: "500" },
-
-  dishCard:     { backgroundColor: "#fff", borderRadius: 16, padding: 14, marginBottom: 10, borderWidth: 1, borderColor: BD },
-  dishTop:      { flexDirection: "row", alignItems: "flex-start", marginBottom: 10 },
-  dishName:     { fontSize: 15, fontWeight: "700", color: "#111827", lineHeight: 20, marginBottom: 5 },
-  badgeRow:     { flexDirection: "row", flexWrap: "wrap", gap: 5 },
-  slotTag:      { backgroundColor: GL, borderRadius: 99, paddingHorizontal: 8, paddingVertical: 2 },
-  slotTagText:  { fontSize: 10, fontWeight: "600", color: GD, letterSpacing: 0.3 },
-  pinBadge:     { backgroundColor: "#FEF3C7", borderRadius: 99, paddingHorizontal: 6, paddingVertical: 2 },
-  pinBadgeText: { fontSize: 9, fontWeight: "600", color: "#92400E" },
-  dishCalBlock: { alignItems: "flex-end" },
-  dishCal:      { fontSize: 22, fontWeight: "800", color: "#111827", lineHeight: 26 },
-  dishCalUnit:  { fontSize: 10, color: "#9CA3AF", marginTop: 1 },
-
-  macroPills:      { flexDirection: "row", gap: 6, marginBottom: 10 },
-  macroPill:       { flex: 1, backgroundColor: BG, borderRadius: 8, paddingVertical: 6, alignItems: "center", borderWidth: 1, borderColor: BD },
-  macroPillVal:    { fontSize: 11, fontWeight: "700", color: "#374151" },
-  macroPillLabel:  { fontSize: 9, color: "#9CA3AF", marginTop: 1, fontWeight: "600" },
-
-  ingredToggle:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 8, borderTopWidth: 1, borderTopColor: "#F3F4F6" },
-  ingredToggleText: { fontSize: 10, fontWeight: "700", color: "#9CA3AF", letterSpacing: 1 },
-  chevronOpen:      { transform: [{ rotate: "180deg" }] },
-  ingredList:       { paddingTop: 8 },
-  ingredRow:        { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 4, borderTopWidth: 1, borderTopColor: "#F9FAFB" },
-  ingredName:       { fontSize: 12, color: "#374151", flex: 1, marginRight: 8 },
-  ingredPill:       { backgroundColor: "#F3F4F6", borderRadius: 99, paddingHorizontal: 8, paddingVertical: 2 },
-  ingredPillText:   { fontSize: 10, color: "#6B7280", fontWeight: "500" },
-  ingredPlaceholder:{ fontSize: 11, color: "#9CA3AF", marginTop: 6, fontStyle: "italic" },
-
-  footer:              { padding: 16, paddingBottom: 32, borderTopWidth: 1, borderTopColor: BD, backgroundColor: "#fff" },
-  confirmBtn:          { height: 52, borderRadius: 26, backgroundColor: G, alignItems: "center", justifyContent: "center" },
-  confirmBtnConfirmed: { backgroundColor: GD },
-  confirmBtnDisabled:  { backgroundColor: "#E5E7EB" },
-  confirmBtnText:      { fontSize: 15, fontWeight: "700", color: "#fff", letterSpacing: 0.3 },
+  sizes:      { flexDirection: "row", gap: 6, paddingHorizontal: 12, paddingTop: 18 },
+  size:       { flex: 1, minHeight: 60, alignItems: "center", justifyContent: "center", borderRadius: 14, backgroundColor: colors.teal[600] },
+  sizeName:   { fontSize: 15, fontFamily: "Inter_600SemiBold", color: "#fff" },
+  sizeKcal:   { fontSize: 13, fontFamily: "Inter_400Regular", color: colors.teal[300], marginTop: 1, fontVariant: ["tabular-nums"] },
+  ingredients:    { paddingHorizontal: 20, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: colors.teal[200] },
+  ingredient:     { flexDirection: "row", gap: 12, paddingVertical: 5 },
+  ingredientText: { fontSize: 14, fontFamily: "Inter_400Regular", color: colors.teal[900] },
+  note:       { minHeight: 48, justifyContent: "center", gap: 4, paddingHorizontal: 20, paddingVertical: 16 },
+  footer:     { paddingHorizontal: 12, paddingVertical: 12, borderTopWidth: 1, borderTopColor: colors.teal[200] },
+  cta:        { minHeight: 52, paddingHorizontal: 16, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: colors.teal[700] },
+  ctaText:    { fontSize: 15, fontFamily: "Inter_600SemiBold", color: "#fff" },
+  chosen:     { fontSize: 14, fontFamily: "Inter_400Regular", color: colors.teal.muted, textAlign: "center", paddingVertical: 14 },
 });

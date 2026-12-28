@@ -1,145 +1,65 @@
-import React, { useState, useEffect } from "react";
+import React, { useRef, useState } from "react";
 import {
-  View, Text, ScrollView, Pressable, StyleSheet, ActivityIndicator, TextInput,
+  View, Text, ScrollView, Pressable, StyleSheet, ActivityIndicator, TextInput, useWindowDimensions,
 } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Bell, CalendarClock, ChevronRight, Utensils, Coffee } from "lucide-react-native";
-import Animated, { FadeInDown, useSharedValue, useAnimatedStyle, withRepeat, withSequence, withTiming, Easing } from "react-native-reanimated";
+import { Bell, CalendarClock, ChevronRight, Cookie, CupSoda, Flame, Stethoscope } from "../../lib/icons";
 import * as Haptics from "expo-haptics";
 import { QUERY_KEYS } from "../../lib/queryKeys";
-import { getTodaySummary, logMeal, rateMeal, getMyRatings, getStreak, MealRating } from "../../services/progress"; // Audit C-6: added getStreak
+import { localDate } from "../../lib/localDate";
+import { getTodaySummary, logMeal, getStreak } from "../../services/progress"; // Audit C-6: added getStreak
 import { getWeeklyPlan } from "../../services/meals";
 import { getRequestStatus, getMyProfile, getMyVisit } from "../../services/profile";
 import { getDailyChoices, getBeverages, type Beverage } from "../../services/meals";
 import { useAuthStore } from "../../store/useAuthStore";
 import { useProgressStore } from "../../store/useProgressStore";
-import { ProgressRing, MacroRow, BottomSheet, useToast, ErrorState, Card, Button, AnimatedPressable } from "../../components/shared";
+import { BottomSheet, useToast, ErrorState, AnimatedPressable } from "../../components/shared";
+import GlassBowl from "../../components/GlassBowl";
+import { MealRow, r } from "../../components/MealRow";
+import { DoctorHero, HeroMessage, MEALS, NextMealHero, mealForHour, type MealType } from "../../components/NextMealHero";
 import PantrySection from "../../components/PantrySection";
 import ShoppingListSection from "../../components/ShoppingListSection";
 import PendingVisitSection from "../../components/PendingVisitSection";
-import { colors, iconSize, typography } from "../../constants/theme";
-import type { Meal, WeeklyPlan } from "../../types";
+import { colors } from "../../constants/theme";
+import type { WeekResponseV2 } from "../../types";
 import { CopilotStep, walkthroughable } from "react-native-copilot";
-
-const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
-
-function greeting() {
-  const h = new Date().getHours();
-  if (h < 12) return "Good morning";
-  if (h < 17) return "Good afternoon";
-  return "Good evening";
-}
-
-function todayKey() {
-  return new Date().toISOString().slice(0, 10); // "YYYY-MM-DD"
-}
-
-const MEAL_ORDER = ["Breakfast","Lunch","Dinner"];
-const MEAL_META: Record<string, { emoji: string; time: string }> = {
-  "Breakfast": { emoji: "🌅", time: "08:00 AM" },
-  "Lunch":     { emoji: "☀️",  time: "01:00 PM" },
-  "Dinner":    { emoji: "🌙", time: "08:00 PM" },
-};
-
 
 // ── HomeHeader ─────────────────────────────────────────────────────────────────
 interface HomeHeaderProps {
-  firstName: string;
-  streak: number;
-  hasUnread: boolean;
+  streak?: number; // undefined until loaded
   onBellPress: () => void;
-}
-
-// Subtle, restrained pulse — the one "delight tier" animation in this pass.
-function StreakFlame() {
-  const scale = useSharedValue(1);
-  useEffect(() => {
-    scale.set(withRepeat(withSequence(withTiming(1.08, { duration: 900 }), withTiming(1, { duration: 900 })), -1, true));
-  }, []);
-  const animatedStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.get() }] }));
-  return <Animated.Text style={[s.streakEmoji, animatedStyle]}>🔥</Animated.Text>;
 }
 
 // forwardRef: react-native-copilot's walkthroughable() attaches a ref to
 // measure this component's position on screen. A plain function component
 // silently drops an incoming ref (nothing forwards it to a real View), which
 // left CopilotStep's measure() polling forever and the tour never appearing.
-// Animated.View forwards a plain ref to its underlying native view same as
-// View does, so it stays measurable by react-native-copilot.
-const HomeHeader = React.forwardRef<Animated.View, HomeHeaderProps>(function HomeHeader(
-  { firstName, streak, hasUnread, onBellPress },
+// No entrance animation: on the Vivo test phone it sometimes froze partway,
+// leaving the header on top of the dish name.
+const HomeHeader = React.forwardRef<View, HomeHeaderProps>(function HomeHeader(
+  { streak, onBellPress },
   ref,
 ) {
   return (
-    <Animated.View ref={ref} entering={FadeInDown.duration(400).easing(EASE_OUT)} style={s.headerCard}>
-      <View style={s.headerRow}>
-        <View>
-          <Text style={s.greetingText}>{greeting()}, {firstName} ☀️</Text>
-          <Text style={s.dateText}>
-            {new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}
-          </Text>
-        </View>
-        <AnimatedPressable onPress={onBellPress} style={s.bellBtn}>
-          <Bell size={iconSize.md} color="#374151" />
-          {hasUnread && <View style={s.bellDot} />}
-        </AnimatedPressable>
-      </View>
-      <View style={s.pillRow}>
-        <View style={s.streakPill}>
-          <StreakFlame />
-          <Text style={s.streakText}>{streak} Day Streak</Text>
+    <View ref={ref} style={s.header}>
+      <View>
+        <Text style={s.date}>
+          {new Date().toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long" })}
+        </Text>
+        <View style={[s.streak, streak === undefined && { opacity: 0 }]}>
+          <Flame size={14} color={colors.teal[300]} />
+          <Text style={s.streakText}>{streak ?? 0}-day streak</Text>
         </View>
       </View>
-    </Animated.View>
+      <AnimatedPressable onPress={onBellPress} style={s.bell} accessibilityRole="button" accessibilityLabel="Notifications">
+        <Bell size={20} color="#fff" />
+      </AnimatedPressable>
+    </View>
   );
 });
 const CopilotHomeHeader = walkthroughable(HomeHeader);
 
-// ── DoctorStatusBanner ─────────────────────────────────────────────────────────
-interface DoctorStatusBannerProps {
-  subscriptionStatus: string | undefined;
-  doctorId: number | undefined;
-  reqStatus: { status: string } | undefined;
-  onNavigate: (path: string) => void;
-}
-
-function DoctorStatusBanner({ subscriptionStatus, doctorId, reqStatus, onNavigate }: DoctorStatusBannerProps) {
-  if (subscriptionStatus === "active" && doctorId) {
-    return (
-      <Pressable style={s.doctorBanner} onPress={() => onNavigate("/doctor/connection-status")}>
-        <View style={{ flex: 1 }}>
-          <Text style={s.doctorLabel}>📋 Doctor connected</Text>
-          <Text style={s.doctorSub}>Tap to view your plan details</Text>
-        </View>
-        <Text style={s.doctorLink}>View</Text>
-      </Pressable>
-    );
-  }
-  if (subscriptionStatus !== "active" && reqStatus?.status === "pending") {
-    return (
-      <Pressable style={s.pendingBanner} onPress={() => onNavigate("/doctor/connection-status")}>
-        <View style={{ flex: 1 }}>
-          <Text style={s.pendingLabel}>⏳ Approval pending</Text>
-          <Text style={s.pendingSub}>Waiting for your doctor to accept. You'll be notified automatically.</Text>
-        </View>
-        <Text style={s.pendingLink}>View</Text>
-      </Pressable>
-    );
-  }
-  if (subscriptionStatus !== "active" && !reqStatus) {
-    return (
-      <Pressable style={s.findBanner} onPress={() => onNavigate("/doctor/find-doctor")}>
-        <View style={{ flex: 1 }}>
-          <Text style={s.findLabel}>🩺 Connect with a doctor</Text>
-          <Text style={s.findSub}>Get a personalised meal plan from a certified dietician.</Text>
-        </View>
-        <Text style={s.findLink}>Find →</Text>
-      </Pressable>
-    );
-  }
-  return null;
-}
 // ── NextVisitCard ──────────────────────────────────────────────────────────────
 // Shows the patient's upcoming 15-day follow-up date derived from cycle_start.
 // Only rendered when the patient has an active doctor subscription.
@@ -154,67 +74,44 @@ function NextVisitCard({ cycleStart }: { cycleStart: string }) {
     weekday: "short", day: "numeric", month: "long",
   });
 
-  let statusText: string;
-  let statusColor: string;
-  let bgColor: string;
-  let borderColor: string;
-
+  let statusText = `In ${diffDays} days`;
+  let color: string = colors.teal.muted;
   if (diffDays < 0) {
-    statusText = "Overdue — please visit your doctor";
-    statusColor = "#DC2626";
-    bgColor = "#FEF2F2";
-    borderColor = "#FECACA";
+    statusText = "Overdue. Please visit your doctor.";
+    color = colors.error;
   } else if (diffDays === 0) {
-    statusText = "Today — time for your follow-up!";
-    statusColor = "#D97706";
-    bgColor = "#FFFBEB";
-    borderColor = "#FDE68A";
+    statusText = "Today";
+    color = colors.warm[700];
   } else if (diffDays <= 3) {
-    statusText = `In ${diffDays} day${diffDays === 1 ? "" : "s"} — coming up soon`;
-    statusColor = "#D97706";
-    bgColor = "#FFFBEB";
-    borderColor = "#FDE68A";
-  } else {
-    statusText = `In ${diffDays} days`;
-    statusColor = "#166534";
-    bgColor = "#F0FDF4";
-    borderColor = "#DCFCE7";
+    statusText = diffDays === 1 ? "Tomorrow" : `In ${diffDays} days`;
+    color = colors.warm[700];
   }
 
   return (
-    <View style={[nv.card, { backgroundColor: bgColor, borderColor }]}>
-      <View style={nv.iconRow}>
-        <CalendarClock size={iconSize.sm} color={statusColor} />
-        <Text style={[nv.title, { color: statusColor }]}>NEXT FOLLOW-UP</Text>
+    <View style={r.row}>
+      <CalendarClock size={20} color={colors.teal[700]} />
+      <View style={{ flex: 1 }}>
+        <Text style={r.title}>Next follow-up</Text>
+        <Text style={[r.sub, { color }]}>{dateStr}. {statusText}</Text>
       </View>
-      <Text style={nv.date}>{dateStr}</Text>
-      <Text style={[nv.status, { color: statusColor }]}>{statusText}</Text>
     </View>
   );
 }
-
-const nv = StyleSheet.create({
-  card:    { borderWidth: 1, borderRadius: 12, padding: 14, marginBottom: 20 },
-  iconRow: { flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 6 },
-  title:   { fontSize: 11, fontWeight: "600", letterSpacing: 1 },
-  date:    { fontSize: 17, fontWeight: "700", color: "#111827", marginBottom: 2 },
-  status:  { fontSize: 12 },
-});
 
 export default function HomeScreen() {
   const router = useRouter();
   const qc = useQueryClient();
   const { showToast } = useToast();
   const profile = useAuthStore(s => s.profile);
-  const { setProfile } = useAuthStore();
-  const { hydrateSummary } = useProgressStore();
+  const setProfile = useAuthStore(s => s.setProfile);
+  const hydrateSummary = useProgressStore(s => s.hydrateSummary);
 
   // ── Poll for doctor approval while subscription is inactive ─────────────
   // Runs silently in the background so patients don't need to watch
   // the connection-status screen. When the doctor accepts, the profile
   // refreshes automatically and the subscription banner appears.
   const isPending = profile?.subscription_status !== "active" && !!profile;
-  const { data: reqStatus } = useQuery({
+  const { data: reqStatus, isFetched: reqFetched } = useQuery({
     queryKey: QUERY_KEYS.REQUEST_STATUS,
     queryFn: getRequestStatus,
     enabled: isPending,
@@ -231,25 +128,23 @@ export default function HomeScreen() {
         setProfile(p);
         qc.invalidateQueries({ queryKey: QUERY_KEYS.ME });
         qc.invalidateQueries({ queryKey: QUERY_KEYS.WEEK_PLAN });
-        showToast("Your doctor accepted your request! 🎉", "success");
+        showToast("Your doctor accepted your request", "success");
       }).catch(() => {});
     }
     prevReqStatus.current = current ?? null;
   }, [reqStatus?.status]);
 
-  const [logSheet, setLogSheet] = useState<string | null>(null);
   const [snackSheet, setSnackSheet] = useState(false);
-  const [snackCals, setSnackCals] = useState("0");
+  const [snackCals, setSnackCals] = useState("100");
   const [beverageSheet, setBeverageSheet] = useState(false);
-  const [loggedMeals, setLoggedMeals] = useState<Record<string, boolean>>({});
-  // rating state: key = food_item_id string, value = 1 | -1
-  const [localRatings, setLocalRatings] = useState<Record<string, 1 | -1>>({});
 
   // ── Server data ──────────────────────────────────────────────────────────
-  const { data: today, isLoading: todayLoading, isError: todayError, refetch: refetchToday } = useQuery({
+  const { data: today, isLoading: todayLoading, error: todayError, refetch: refetchToday } = useQuery({
     queryKey: QUERY_KEYS.TODAY,
     queryFn: getTodaySummary,
-    refetchInterval: 60_000,
+    // 402 = no subscription: polling it would flash the spinner every minute.
+    refetchInterval: (q) => (q.state.error as any)?.response?.status === 402 ? false : 60_000,
+    notifyOnChangeProps: ["data", "error", "isLoading", "dataUpdatedAt"], // each refetch re-renders: the next meal depends on the clock
     // 402 (no active subscription) isn't transient — retrying it is pure
     // noise. Without this, refetchOnWindowFocus re-fires the query on every
     // focus event, and since it never succeeds for an unsubscribed patient,
@@ -265,18 +160,20 @@ export default function HomeScreen() {
     staleTime: 1000 * 60 * 5,
   });
 
-  const { data: dailyChoices } = useQuery({
-    queryKey: QUERY_KEYS.DAILY_CHOICES(todayKey()),
-    queryFn: () => getDailyChoices(todayKey()),
+  const { data: dailyChoices, isLoading: choicesLoading, error: choicesError, refetch: refetchChoices } = useQuery({
+    queryKey: QUERY_KEYS.DAILY_CHOICES(localDate()),
+    queryFn: () => getDailyChoices(localDate()),
     staleTime: 1000 * 60 * 2,
   });
 
   React.useEffect(() => { if (today) hydrateSummary(today); }, [today]);
 
-  const { data: plan } = useQuery({
+  const { data: plan, isLoading: planLoading, error: planError, refetch: refetchPlan } = useQuery({
     queryKey: QUERY_KEYS.WEEK_PLAN,
     queryFn: getWeeklyPlan,
     staleTime: 1000 * 60 * 10,
+    // 404 means "no plan yet", an answer rather than a failure.
+    retry: (failureCount, error) => ![402, 404].includes((error as any)?.response?.status) && failureCount < 1,
   });
 
   const isActiveWithDoctor = profile?.subscription_status === "active" && !!profile?.doctor_id;
@@ -286,9 +183,6 @@ export default function HomeScreen() {
     enabled: isActiveWithDoctor,
     staleTime: 1000 * 60 * 10,
   });
-
-  // Today's meals from plan (fallback: empty)
-  const todayMeals: Meal[] = (plan as WeeklyPlan | undefined)?.[todayKey()] ?? [];
 
   // ── Mutations ─────────────────────────────────────────────────────────────
   const snackMut = useMutation({
@@ -301,17 +195,16 @@ export default function HomeScreen() {
       fiber: 0,
     }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY });
+      qc.invalidateQueries({ queryKey: QUERY_KEYS.PROGRESS });
       setSnackSheet(false);
-      setSnackCals("0");
-      showToast("Snack logged! 🍎", "success");
+      showToast("Snack added", "success");
     },
-    onError: () => showToast("Failed to log snack", "error"),
+    onError: () => showToast("Couldn't add the snack. Try again.", "error"),
   });
 
   // Session 22E (Part 2): beverage picker — DB-linked, logs via the same
   // /progress/log/meal endpoint with food_id set (snack quick-log pattern).
-  const { data: beverages = [] } = useQuery({
+  const { data: beverages = [], isLoading: beveragesLoading } = useQuery({
     queryKey: ["beverages"],
     queryFn: getBeverages,
     enabled: beverageSheet,
@@ -329,331 +222,253 @@ export default function HomeScreen() {
       food_id: b.food_item_id,
     }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY });
+      qc.invalidateQueries({ queryKey: QUERY_KEYS.PROGRESS });
       setBeverageSheet(false);
-      showToast("Beverage logged! ☕", "success");
+      showToast("Drink added", "success");
     },
-    onError: () => showToast("Failed to log beverage", "error"),
-  });
-
-  const mealMut = useMutation({
-    mutationFn: (meal: Meal) =>
-      logMeal({
-        meal_type: meal["Meal Type"],
-        calories: meal["Total Calories"],
-        protein: meal["Total Protein"],
-        carbs:   meal["Total Carbs"],
-        fat:     meal["Total Fat"],
-        fiber:   meal["Total Fiber"],
-      }),
-    onSuccess: (_, meal) => {
-      setLoggedMeals(p => ({ ...p, [meal["Meal Type"]]: true }));
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY });
-      setLogSheet(null);
-      showToast("Meal logged! 🎉", "success");
-    },
-    onError: () => showToast("Failed to log meal", "error"),
+    onError: () => showToast("Couldn't add the drink. Try again.", "error"),
   });
 
   // ── Derived UI values ─────────────────────────────────────────────────────
-  // Audit C-6: nested response shape — today?.calories_consumed → today?.calories?.consumed.
-  // streak is fetched from its own endpoint (streakData), not from TodaySummary.
-  const dailyTarget = today?.calories?.target ?? (profile ? 1850 : 1850);
-  const cals         = today?.calories?.consumed ?? 0;
-  const calPercent   = Math.min(100, Math.round((cals / dailyTarget) * 100));
-  const plannedKcal  = Math.round(
-    (dailyChoices?.choices ?? []).reduce((s, c) => s + c.calories, 0)
+  const date = localDate();
+  const weekPlan = plan as WeekResponseV2 | undefined;
+  const todayPlan = weekPlan?.days?.find(d => d.date === date);
+  const choiceFor = (meal: MealType) => dailyChoices?.choices.find(c => c.meal_type === meal);
+  const mealsChosen = MEALS.filter(m => choiceFor(m.type)).length;
+
+  // A tapped meal stays on top until the clock moves on to the next one.
+  const autoMeal = mealForHour(new Date().getHours(), mealsChosen === 3);
+  const [tapped, setTapped] = useState<{ during: string; meal: MealType } | null>(null);
+  const during = `${date}-${autoMeal}`;
+  const meal = tapped?.during === during ? tapped.meal : autoMeal;
+
+  const target = today?.calories.target ?? 0;
+  const eaten = today?.calories.consumed ?? 0;
+  const left = Math.round(target - eaten);
+  const mealKcal = MEALS.map(m => choiceFor(m.type)?.calories ?? 0);
+  // The server's total is chosen meals plus logged food, so the rest is extras.
+  const extra = Math.max(0, eaten - mealKcal.reduce((a, b) => a + b, 0));
+  const kcal: [number, number, number, number] = [mealKcal[0], mealKcal[1], mealKcal[2], extra];
+
+  const snackKcal = parseInt(snackCals, 10) || 0;
+  const status = (e: unknown) => (e as any)?.response?.status;
+
+  const scroll = useRef<ScrollView>(null);
+  const { width, height } = useWindowDimensions();
+
+  // Never offer a meal before the saved choices are known: confirming again
+  // would overwrite one. Same for the plan, or a meal looks like it has no options.
+  const noPlanYet = [402, 404].includes(status(planError));
+  const missing = !dailyChoices || (!plan && !noPlanYet);
+  const loadFailed = (
+    <HeroMessage
+      title="Your meals didn't load"
+      body="Check your internet connection, then try again."
+      action="Try again"
+      onAction={() => { refetchPlan(); refetchChoices(); }}
+    />
   );
-  const streak       = streakData?.streak_days ?? 0; // Audit C-6: was today?.streak (field never existed)
-  const hasUnread    = true; // static badge — Phase 5 FCM will drive this
 
-  const firstName = profile?.name?.split(" ")[0] ?? "there";
-
-  const selectedMeal = todayMeals.find(m => m["Meal Type"].toLowerCase() === logSheet?.toLowerCase());
+  let hero: React.ReactNode;
+  if (planLoading || choicesLoading || !profile || (isPending && !reqFetched)) {
+    hero = <ActivityIndicator color="#fff" style={{ marginVertical: 48 }} />;
+  } else if (dailyChoices && (todayPlan || mealsChosen > 0)) {
+    if (!meal) hero = <HeroMessage title="Today's meals are all chosen" body="Tomorrow starts with breakfast at 8:00 AM." />;
+    else if (missing && !choiceFor(meal)) hero = loadFailed;
+    else hero = <NextMealHero key={`${date}-${meal}`} meal={meal} date={date} combos={todayPlan?.meals[meal]?.combos ?? []} choice={choiceFor(meal)} />;
+  } else if (profile.subscription_status !== "active") {
+    hero = <DoctorHero requestStatus={reqStatus?.status} hasDoctor={!!profile.doctor_id} />;
+  } else if (missing) {
+    hero = loadFailed;
+  } else if (weekPlan?.approval_status === "pending") {
+    hero = <HeroMessage title="Your plan is almost ready" body="Your doctor is checking it. Your meals will show here once it's approved." />;
+  } else {
+    hero = <HeroMessage title="No plan for today" body="Your meals will show here once your doctor makes a plan." />;
+  }
 
   return (
     <View style={s.root}>
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.scroll}>
+      <ScrollView ref={scroll} showsVerticalScrollIndicator={false} contentContainerStyle={s.scroll}>
 
-        {/* Header renders unconditionally — it must never be gated behind
-            getTodaySummary's loading state. That query 402s for any patient
-            without an active subscription (every fresh signup), and since it
-            never succeeds, refetchOnWindowFocus re-triggers isLoading=true
-            on every focus event indefinitely — gating the header behind it
-            hid it (and everything after it, incl. the product tour) forever
-            for exactly the accounts the tour is meant to greet. */}
-        <CopilotStep text="This is your home — your daily meal plan and progress at a glance." order={1} name="home">
-          <CopilotHomeHeader
-            firstName={firstName}
-            streak={streak}
-            hasUnread={hasUnread}
-            onBellPress={() => router.push("/home/notifications")}
-          />
-        </CopilotStep>
+        {/* The header renders unconditionally: getTodaySummary answers 402 for
+            every patient without a subscription, and gating the header behind it
+            hid it, and the product tour that points at it, for new accounts. */}
+        <View style={s.top}>
+          <CopilotStep text="This is your home — your daily meal plan and progress at a glance." order={1} name="home">
+            <CopilotHomeHeader streak={streakData?.streak_days} onBellPress={() => router.push("/home/notifications")} />
+          </CopilotStep>
+          {hero}
+        </View>
 
-        {todayLoading ? (
-          <View style={s.loader}>
-            <ActivityIndicator size="large" color="#1E7C45" />
-          </View>
-        ) : (
-        <View style={s.body}>
-          {/* ── Calories ring ── */}
-          <Text style={s.sectionLabel}>TODAY'S CALORIES</Text>
-          <Animated.View entering={FadeInDown.delay(80).duration(400).easing(EASE_OUT)}>
-            <Card style={{ marginBottom: 20 }}>
-              <View style={s.calorieRow}>
-                <ProgressRing size={100} percentage={calPercent} color={colors.brand[600]} />
-                <View style={s.calorieInfo}>
-                  <Text style={s.calBig}>{cals.toLocaleString()}</Text>
-                  <Text style={s.calSub}>of {dailyTarget.toLocaleString()} target</Text>
-                  {plannedKcal > 0 && (
-                    <Text style={s.calPlanned}>Planned: {plannedKcal.toLocaleString()} kcal</Text>
-                  )}
-                  <View style={{ marginTop: 8 }}>
-                    <MacroRow
-                      protein={today?.macros?.protein ?? 0}
-                      carbs={today?.macros?.carbs ?? 0}
-                      fat={today?.macros?.fat ?? 0}
-                    />
-                  </View>
-                </View>
+        {/* Renders nothing unless the doctor flagged a visit. It decides a
+            charge, so it comes before everything else. */}
+        <View style={{ paddingHorizontal: 20 }}><PendingVisitSection /></View>
+
+        {today && dailyChoices ? (
+          <>
+            <View
+              style={s.day}
+              accessible
+              accessibilityLabel={`${Math.round(eaten)} of ${Math.round(target)} kilocalories today`}
+            >
+              <GlassBowl kcal={kcal} target={target} mealsChosen={mealsChosen} width={Math.min(176, width * 0.45)} />
+              <View style={{ flex: 1 }}>
+                <Text style={s.left}>{Math.abs(left).toLocaleString("en-IN")}</Text>
+                <Text style={s.daySub}>kcal {left < 0 ? "over" : "left today"}</Text>
+                <Text style={s.daySub}>{Math.round(eaten).toLocaleString("en-IN")} of {Math.round(target).toLocaleString("en-IN")}</Text>
               </View>
-            </Card>
-          </Animated.View>
+            </View>
 
-          {/* ── Today's meals ── */}
-          <View style={s.sectionHeader}>
-            <Text style={s.sectionLabel}>TODAY'S MEALS</Text>
-            <AnimatedPressable onPress={() => router.push("/(tabs)/meals")} style={s.seeAllBtn}>
-              <Text style={s.seeAllText}>See All</Text>
-              <ChevronRight size={iconSize.sm} color={colors.brand[600]} />
-            </AnimatedPressable>
-          </View>
-          <Animated.View entering={FadeInDown.delay(160).duration(400).easing(EASE_OUT)}>
-            <Card padded={false} style={{ overflow: "hidden", marginBottom: 20 }}>
-              {MEAL_ORDER
-                .map(t => todayMeals.find(m => m["Meal Type"] === t))
-                .filter((m): m is Meal => !!m)
-                .map((meal, i, arr) => {
-                  const mealType = meal["Meal Type"];
-                  const { emoji, time } = MEAL_META[mealType] ?? { emoji: "🍽️", time: "" };
-                  const logged = loggedMeals[mealType] ?? false;
-                  return (
-                    <View key={mealType} style={[s.mealRow, i < arr.length - 1 && s.mealBorder, logged && s.mealLogged]}>
-                      <View style={s.mealLeft}>
-                        <Text style={s.mealCheck}>{logged ? "✓" : "○"}</Text>
-                        <View>
-                          <Text style={s.mealSlot}>{emoji} {mealType} · {time}</Text>
-                          <Text style={s.mealName} numberOfLines={1}>{meal["Menu Names"]}</Text>
-                        </View>
-                      </View>
-                      <View style={s.mealRight}>
-                        <Text style={s.mealCal}>{meal["Total Calories"]} cal</Text>
-                        {!logged && (
-                          <AnimatedPressable onPress={() => setLogSheet(mealType)} style={s.logBtn}>
-                            <Text style={s.logBtnText}>Log</Text>
-                          </AnimatedPressable>
-                        )}
-                      </View>
-                    </View>
-                  );
-                })}
-            </Card>
-          </Animated.View>
-
-          {/* ── Quick log ── */}
-          {/* Water and Steps tracking deferred — pending native health API integration (HealthKit / Health Connect) */}
-          <Text style={s.sectionLabel}>QUICK LOG</Text>
-          <Animated.View entering={FadeInDown.delay(240).duration(400).easing(EASE_OUT)}>
-            <AnimatedPressable style={s.snackCard} onPress={() => { setSnackCals("0"); setSnackSheet(true); }}>
-              <View style={s.snackCardLeft}>
-                <View style={[s.iconBadge, { backgroundColor: colors.warm[50] }]}>
-                  <Utensils size={iconSize.md} color={colors.warm[600]} />
-                </View>
-                <View style={s.snackCardText}>
-                  <Text style={s.snackCardTitle}>Log a Snack</Text>
-                  <Text style={s.snackCardSub}>track extras & bites</Text>
-                </View>
+            {MEALS.map(({ type }) => (
+              <MealRow
+                key={type}
+                meal={type}
+                choice={choiceFor(type)}
+                canChoose={!!todayPlan?.meals[type]?.combos.length}
+                onPress={() => {
+                  setTapped({ during, meal: type });
+                  scroll.current?.scrollTo({ y: 0, animated: true });
+                }}
+              />
+            ))}
+            {extra > 0.5 && (
+              <View style={r.row}>
+                <View style={[r.key, { backgroundColor: colors.meal.extra, borderColor: colors.meal.extra }]} />
+                <Text style={[r.title, { flex: 1 }]}>Snacks and drinks</Text>
+                <Text style={r.value}>{Math.round(extra)}</Text>
               </View>
-              <Text style={s.snackCardArrow}>+</Text>
-            </AnimatedPressable>
+            )}
 
-            <AnimatedPressable style={[s.snackCard, { marginTop: 8 }]} onPress={() => setBeverageSheet(true)}>
-              <View style={s.snackCardLeft}>
-                <View style={[s.iconBadge, { backgroundColor: "#E0F2FE" }]}>
-                  <Coffee size={iconSize.md} color="#0E7490" />
-                </View>
-                <View style={s.snackCardText}>
-                  <Text style={s.snackCardTitle}>Log a Beverage</Text>
-                  <Text style={s.snackCardSub}>tea, coffee, shakes & more</Text>
-                </View>
-              </View>
-              <Text style={s.snackCardArrow}>+</Text>
-            </AnimatedPressable>
-          </Animated.View>
+            {/* Water and Steps tracking deferred — pending native health API integration (HealthKit / Health Connect) */}
+            <View style={s.two}>
+              <AnimatedPressable style={s.add} onPress={() => { setSnackCals("100"); setSnackSheet(true); }} accessibilityRole="button">
+                <Cookie size={20} color={colors.teal[700]} />
+                <Text style={s.addText}>Add snack</Text>
+              </AnimatedPressable>
+              <AnimatedPressable style={s.add} onPress={() => setBeverageSheet(true)} accessibilityRole="button">
+                <CupSoda size={20} color={colors.teal[700]} />
+                <Text style={s.addText}>Add drink</Text>
+              </AnimatedPressable>
+            </View>
+          </>
+        ) : todayLoading || choicesLoading ? (
+          <ActivityIndicator size="large" color={colors.teal[700]} style={{ marginVertical: 48 }} />
+        ) : status(todayError ?? choicesError) !== 402 && (
+          <ErrorState message="Today's calories didn't load." onRetry={() => { refetchToday(); refetchChoices(); }} />
+        )}
 
-          {/* ── Kitchen ── */}
-          {/* Moved here from the Meals tab's action row so patients can act on
-              pantry / shopping without leaving the dashboard. */}
-          <Text style={s.sectionLabel}>KITCHEN</Text>
+        <View style={s.more}>
           <PantrySection />
           <ShoppingListSection />
-
-          {/* Renders nothing unless the doctor flagged a visit awaiting
-              confirmation. Placed above the doctor banner because it is the
-              only card here that blocks a charge on the patient's answer. */}
-          <PendingVisitSection />
-
-          <DoctorStatusBanner
-            subscriptionStatus={profile?.subscription_status}
-            doctorId={profile?.doctor_id}
-            reqStatus={reqStatus}
-            onNavigate={(path) => router.push(path as any)}
-          />
-
           {visitData?.has_visit && visitData.cycle_start && (
             <NextVisitCard cycleStart={visitData.cycle_start} />
           )}
+          {isActiveWithDoctor && (
+            <Pressable style={r.row} onPress={() => router.push("/doctor/connection-status")} accessibilityRole="button">
+              <Stethoscope size={20} color={colors.teal[700]} />
+              <View style={{ flex: 1 }}>
+                <Text style={r.title}>Your doctor</Text>
+                <Text style={r.sub}>Connected</Text>
+              </View>
+              <ChevronRight size={18} color={colors.teal.muted} />
+            </Pressable>
+          )}
         </View>
-        )}
       </ScrollView>
-
-      {/* ── Log Meal Sheet ── */}
-      <BottomSheet open={!!logSheet} onClose={() => setLogSheet(null)}>
-        <View style={sh.gap}>
-          <Text style={sh.title}>Log {logSheet}</Text>
-          {selectedMeal ? (
-            <View style={sh.confirm}>
-              <Text style={sh.confirmText}>
-                {selectedMeal["Menu Names"]} — {selectedMeal["Total Calories"]} cal
-              </Text>
-            </View>
-          ) : (
-            <Text style={{ color: "#6B7280", fontSize: 13 }}>No meal planned for this slot today.</Text>
-          )}
-          {selectedMeal && (
-            <Button label="✅ Confirm & Log" onPress={() => mealMut.mutate(selectedMeal)} loading={mealMut.isPending} haptic />
-          )}
-        </View>
-      </BottomSheet>
 
       {/* ── Snack Sheet ── */}
       <BottomSheet open={snackSheet} onClose={() => setSnackSheet(false)}>
-        <View style={sh.gap}>
-          <Text style={sh.title}>Log a Snack</Text>
-          <Text style={{ fontSize: 14, color: "#374151" }}>How many calories?</Text>
-          <View style={{ alignItems: "center" }}>
+        <View style={{ gap: 16 }}>
+          <Text style={sh.title}>Add a snack</Text>
+          <View style={sh.inputRow}>
             <TextInput
-              style={sh.stepsInput}
+              style={sh.input}
               keyboardType="number-pad"
               value={snackCals}
               onChangeText={setSnackCals}
+              maxLength={4}
+              selectTextOnFocus
+              accessibilityLabel="Calories"
             />
+            <Text style={sh.unit}>kcal</Text>
           </View>
-          <View style={sh.stepsBtnRow}>
-            {[50, 100, 200, 300].map(v => (
-              <Pressable key={v} onPress={() => setSnackCals(v.toString())} style={sh.stepPreset}>
-                <Text style={sh.stepPresetText}>{v} kcal</Text>
-              </Pressable>
-            ))}
+          <View style={sh.chips}>
+            {[50, 100, 200, 300].map(v => {
+              const on = v === snackKcal;
+              return (
+                <Pressable key={v} onPress={() => setSnackCals(String(v))} style={[sh.chip, on && sh.chipOn]} accessibilityRole="button" accessibilityState={{ selected: on }}>
+                  <Text style={[sh.chipText, on && { color: "#fff" }]}>{v}</Text>
+                </Pressable>
+              );
+            })}
           </View>
-          <Button label="Log Snack" onPress={() => snackMut.mutate(parseInt(snackCals) || 0)} loading={snackMut.isPending} haptic />
+          <AnimatedPressable
+            style={[sh.cta, snackKcal === 0 && { opacity: 0.5 }]}
+            disabled={snackKcal === 0 || snackMut.isPending}
+            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); snackMut.mutate(snackKcal); }}
+            accessibilityRole="button"
+          >
+            {snackMut.isPending ? <ActivityIndicator color="#fff" /> : <Text style={sh.ctaText}>Add {snackKcal} kcal</Text>}
+          </AnimatedPressable>
         </View>
       </BottomSheet>
 
-      {/* ── Beverage Sheet ── */}
-      <BottomSheet open={beverageSheet} onClose={() => setBeverageSheet(false)}>
-        <View style={sh.gap}>
-          <Text style={sh.title}>Log a Beverage</Text>
-          {beverages.length === 0 ? (
-            <Text style={{ color: "#6B7280", fontSize: 13 }}>No beverages available.</Text>
-          ) : (
-            <ScrollView style={{ maxHeight: 360 }} showsVerticalScrollIndicator={false}>
-              {beverages.map(b => (
-                <AnimatedPressable
-                  key={b.food_item_id}
-                  style={sh.beverageRow}
-                  onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); beverageMut.mutate(b); }}
-                  disabled={beverageMut.isPending}
-                >
-                  <Text style={sh.beverageName} numberOfLines={1}>{b.recipe_name}</Text>
-                  <Text style={sh.beverageCal}>{Math.round(b.calories)} kcal</Text>
-                </AnimatedPressable>
-              ))}
-            </ScrollView>
-          )}
-        </View>
+      {/* ── Drink Sheet ── */}
+      <BottomSheet open={beverageSheet} onClose={() => setBeverageSheet(false)} maxHeight={height * 0.65}>
+        <Text style={sh.title}>Add a drink</Text>
+        {beveragesLoading ? (
+          <ActivityIndicator color={colors.teal[700]} style={{ marginVertical: 24 }} />
+        ) : beverages.length === 0 ? (
+          <Text style={[r.sub, { marginTop: 12 }]}>No drinks to show.</Text>
+        ) : beverages.map(b => (
+          <Pressable
+            key={b.food_item_id}
+            style={sh.drink}
+            onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); beverageMut.mutate(b); }}
+            disabled={beverageMut.isPending}
+            accessibilityRole="button"
+          >
+            <Text style={[r.title, { flex: 1 }]} numberOfLines={1}>{b.recipe_name}</Text>
+            <Text style={r.value}>{Math.round(b.calories)}</Text>
+          </Pressable>
+        ))}
       </BottomSheet>
     </View>
   );
 }
 
+const SEMI = "Inter_600SemiBold";
+const REG = "Inter_400Regular";
+const INK = colors.teal[900];
+
 const s = StyleSheet.create({
-  root:        { flex: 1, backgroundColor: "#F9FAFB" },
-  loader:      { flex: 1, alignItems: "center", justifyContent: "center" },
-  scroll:      { paddingBottom: 32 },
-  headerCard:  { backgroundColor: "#fff", padding: 16, paddingTop: 20, boxShadow: "0px 2px 6px rgba(0,0,0,0.04)" },
-  headerRow:   { flexDirection: "row", justifyContent: "space-between", alignItems: "flex-start" },
-  greetingText:{ fontSize: 20, fontWeight: "600", color: "#111827" },
-  dateText:    { fontSize: 13, color: "#6B7280", marginTop: 2 },
-  bellBtn:     { width: 40, height: 40, borderRadius: 20, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center" },
-  bellDot:     { position: "absolute", top: 8, right: 8, width: 8, height: 8, borderRadius: 4, backgroundColor: "#DC2626", borderWidth: 2, borderColor: "#fff" },
-  pillRow:     { flexDirection: "row", gap: 8, marginTop: 12 },
-  streakPill:  { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: colors.warm[50], borderRadius: 99, paddingHorizontal: 14, paddingVertical: 6 },
-  streakEmoji: { fontSize: 16 },
-  streakText:  { fontSize: 14, fontWeight: "600", color: colors.warm[700] },
-  body:        { paddingHorizontal: 20, paddingTop: 20 },
-  sectionLabel:{ fontSize: 11, fontWeight: "600", color: "#374151", letterSpacing: 1, marginBottom: 10 },
-  sectionHeader:{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 },
-  seeAllBtn:   { flexDirection: "row", alignItems: "center", gap: 2 },
-  seeAllText:  { fontSize: 12, fontWeight: "500", color: "#1E7C45" },
-  calorieRow:  { flexDirection: "row", alignItems: "center", gap: 20 },
-  calorieInfo: { flex: 1 },
-  calBig:      { ...typography.displayLarge },
-  calSub:      { fontSize: 12, color: "#6B7280" },
-  calPlanned:  { fontSize: 12, fontWeight: "500", color: "#1E7C45", marginTop: 2 },
-  mealRow:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingVertical: 12 },
-  mealBorder:  { borderBottomWidth: 1, borderBottomColor: "#F3F4F6" },
-  mealLogged:  { backgroundColor: "#F0FDF4" },
-  mealLeft:    { flexDirection: "row", alignItems: "center", gap: 8, flex: 1 },
-  mealCheck:   { fontSize: 16, color: "#34B164", width: 20 },
-  mealSlot:    { fontSize: 11, color: "#9CA3AF" },
-  mealName:    { fontSize: 14, fontWeight: "500", color: "#111827", maxWidth: 180 },
-  mealRight:   { flexDirection: "row", alignItems: "center", gap: 8 },
-  mealCal:     { fontSize: 14, fontWeight: "600", color: "#1E7C45" },
-  logBtn:      { height: 30, paddingHorizontal: 12, borderRadius: 99, borderWidth: 1.5, borderColor: "#1E7C45", backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
-  logBtnText:  { fontSize: 12, fontWeight: "500", color: "#1E7C45" },
-  snackCard:      { flexDirection: "row", alignItems: "center", justifyContent: "space-between", backgroundColor: "#fff", borderRadius: 12, borderWidth: 1, borderColor: "#FDE68A", padding: 14, marginBottom: 20 },
-  snackCardLeft:  { flexDirection: "row", alignItems: "center", gap: 12 },
-  iconBadge:      { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center" },
-  snackCardText:  { gap: 2 },
-  snackCardTitle: { fontSize: 15, fontWeight: "600", color: "#111827" },
-  snackCardSub:   { fontSize: 11, color: "#6B7280" },
-  snackCardArrow: { fontSize: 22, fontWeight: "300", color: colors.warm[600] },
-  doctorBanner:  { flexDirection: "row", alignItems: "center", backgroundColor: "#F0FDF4", borderWidth: 1, borderColor: "#DCFCE7", borderRadius: 12, padding: 14, marginBottom: 8 },
-  doctorLabel:   { fontSize: 12, fontWeight: "500", color: "#166534" },
-  doctorSub:     { fontSize: 12, color: "#374151", marginTop: 2 },
-  doctorLink:    { fontSize: 12, fontWeight: "500", color: "#1E7C45" },
-  pendingBanner: { flexDirection: "row", alignItems: "center", backgroundColor: "#FFFBEB", borderWidth: 1, borderColor: "#FDE68A", borderRadius: 12, padding: 14, marginBottom: 8 },
-  pendingLabel:  { fontSize: 12, fontWeight: "500", color: "#92400E" },
-  pendingSub:    { fontSize: 12, color: "#374151", marginTop: 2 },
-  pendingLink:   { fontSize: 12, fontWeight: "500", color: "#D97706" },
-  findBanner:    { flexDirection: "row", alignItems: "center", backgroundColor: "#EFF6FF", borderWidth: 1, borderColor: "#BFDBFE", borderRadius: 12, padding: 14, marginBottom: 8 },
-  findLabel:     { fontSize: 12, fontWeight: "500", color: "#1E40AF" },
-  findSub:       { fontSize: 12, color: "#374151", marginTop: 2 },
-  findLink:      { fontSize: 12, fontWeight: "500", color: "#2563EB" },
+  root:       { flex: 1, backgroundColor: "#fff" },
+  scroll:     { flexGrow: 1 },
+  top:        { backgroundColor: colors.teal[700], paddingBottom: 16, borderBottomLeftRadius: 28, borderBottomRightRadius: 28 },
+  header:     { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingLeft: 20, paddingRight: 8, paddingTop: 6 },
+  date:       { fontSize: 15, fontFamily: SEMI, color: "#fff" },
+  streak:     { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 1 },
+  streakText: { fontSize: 13, fontFamily: REG, color: colors.teal[300] },
+  bell:       { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
+  day:        { flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 12 },
+  left:       { fontSize: 36, lineHeight: 42, letterSpacing: -1.2, fontFamily: SEMI, color: INK, fontVariant: ["tabular-nums"] },
+  daySub:     { fontSize: 15, fontFamily: REG, color: colors.teal.muted, marginTop: 4, fontVariant: ["tabular-nums"] },
+  two:        { flexDirection: "row", gap: 8, paddingHorizontal: 20, paddingVertical: 14 },
+  add:        { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, minHeight: 52, borderRadius: 14, backgroundColor: colors.teal[100] },
+  addText:    { fontSize: 15, fontFamily: SEMI, color: colors.teal[700] },
+  more:       { flexGrow: 1, backgroundColor: colors.teal[50], paddingTop: 8, paddingBottom: 32, marginTop: 6 },
 });
 
 const sh = StyleSheet.create({
-  gap:           { gap: 16 },
-  title:         { fontSize: 18, fontWeight: "600", color: "#111827" },
-  confirm:       { backgroundColor: "#F0FDF4", borderRadius: 8, padding: 12 },
-  confirmText:   { fontSize: 12, color: "#166534" },
-  stepsInput:    { fontSize: 40, fontWeight: "700", color: "#111827", borderWidth: 1.5, borderColor: "#D97706", borderRadius: 12, paddingHorizontal: 24, paddingVertical: 12, minWidth: 160, textAlign: "center" },
-  stepsBtnRow:   { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  stepPreset:    { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 99, borderWidth: 1, borderColor: "#E5E7EB", backgroundColor: "#F9FAFB" },
-  stepPresetText:{ fontSize: 13, color: "#374151", fontWeight: "500" },
-  beverageRow:   { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 14, borderBottomWidth: 1, borderBottomColor: "#F3F4F6" },
-  beverageName:  { flex: 1, fontSize: 15, color: "#111827", marginRight: 12 },
-  beverageCal:   { fontSize: 13, color: "#0E7490", fontWeight: "600" },
+  title:    { fontSize: 20, fontFamily: SEMI, color: INK },
+  inputRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
+  input:    { minWidth: 120, fontSize: 36, fontFamily: SEMI, color: INK, textAlign: "center", borderBottomWidth: 2, borderBottomColor: colors.teal[700], paddingVertical: 6 },
+  unit:     { fontSize: 15, fontFamily: REG, color: colors.teal.muted },
+  chips:    { flexDirection: "row", gap: 8 },
+  chip:     { flex: 1, minHeight: 56, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: colors.teal[100] },
+  chipOn:   { backgroundColor: colors.teal[700] },
+  chipText: { fontSize: 15, fontFamily: SEMI, color: colors.teal[700] },
+  cta:      { minHeight: 52, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: colors.teal[700] },
+  ctaText:  { fontSize: 15, fontFamily: SEMI, color: "#fff" },
+  drink:    { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 56, borderBottomWidth: 1, borderBottomColor: colors.teal[200] },
 });

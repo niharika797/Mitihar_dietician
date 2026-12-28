@@ -1,100 +1,89 @@
-import React, { useState, useEffect } from "react";
-import { View, Text, Pressable, StyleSheet, Switch, ActivityIndicator } from "react-native";
-import { useRouter } from "expo-router";
-import { ChevronLeft } from "lucide-react-native";
+import React from "react";
+import { ActivityIndicator, Linking, Pressable, ScrollView, Text, View } from "react-native";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExternalLink } from "../../lib/icons";
 import api from "../../lib/axios";
+import { ErrorState, Toggle, useToast } from "../../components/shared";
+import { r } from "../../components/MealRow";
+import { BackHeader, t } from "../../components/TealTop";
+import { colors } from "../../constants/theme";
 
-type NotifSetting = { id: string; label: string; sub: string; value: boolean };
+type Prefs = Record<string, boolean>;
 
-const DEFAULTS: NotifSetting[] = [
-  { id: "meal_reminders",  label: "Meal Reminders",      sub: "Reminders at Breakfast, Lunch & Dinner",     value: true  },
-  { id: "water_reminders", label: "Water Reminders",     sub: "Hydration nudges every 2 hours",             value: true  },
-  { id: "plan_updates",    label: "Plan Updates",        sub: "When your doctor updates your meal plan",    value: true  },
-  { id: "weight_log",      label: "Weight Log Prompt",   sub: "Daily morning reminder to log your weight",  value: false },
-  { id: "weekly_report",   label: "Weekly Report",       sub: "Sunday summary of your week's progress",     value: true  },
-  { id: "promotions",      label: "Tips & Promotions",   sub: "Health tips and app feature updates",        value: false },
+const SETTINGS = [
+  { id: "meal_reminders",  label: "Meal reminders",     sub: "At breakfast, lunch and dinner",         initial: true  },
+  { id: "water_reminders", label: "Water reminders",    sub: "Every 2 hours",                          initial: true  },
+  { id: "plan_updates",    label: "Plan updates",       sub: "When your doctor changes your plan",     initial: true  },
+  { id: "weight_log",      label: "Weight reminder",    sub: "Every morning",                          initial: false },
+  { id: "weekly_report",   label: "Weekly report",      sub: "Your week in short, every Sunday",       initial: true  },
+  { id: "promotions",      label: "Tips and app news",  sub: "Health tips and new features",           initial: false },
 ];
 
+const URL = "/users/me/notification-preferences";
+const KEY = ["notification-preferences"];
+
 export default function NotificationsScreen() {
-  const router = useRouter();
-  const [settings, setSettings] = useState<NotifSetting[]>(DEFAULTS);
-  const [loading, setLoading] = useState(true);
+  const qc = useQueryClient();
+  const { showToast } = useToast();
 
-  // Load preferences from backend on mount
-  useEffect(() => {
-    api.get<Record<string, boolean>>("/users/me/notification-preferences")
-      .then(res => {
-        const saved = res.data ?? {};
-        setSettings(prev => prev.map(s => ({
-          ...s,
-          value: saved[s.id] !== undefined ? saved[s.id] : s.value,
-        })));
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
+  const { data: prefs, isFetching, refetch } = useQuery({
+    queryKey: KEY,
+    queryFn: async () => (await api.get<Prefs | null>(URL)).data ?? {},
+  });
 
-  const toggle = (id: string) => {
-    setSettings(prev => {
-      const next = prev.map(s => s.id === id ? { ...s, value: !s.value } : s);
-      const toSave: Record<string, boolean> = {};
-      next.forEach(s => { toSave[s.id] = s.value; });
-      api.post("/users/me/notification-preferences", { preferences: toSave }).catch(() => {});
-      return next;
-    });
-  };
+  const save = useMutation({
+    mutationFn: (change: Prefs) => api.post(URL, { preferences: change }),
+    scope: { id: "notification-preferences" }, // one at a time: the server merges into what it last read
+    onMutate: async (change) => {
+      await qc.cancelQueries({ queryKey: KEY });
+      qc.setQueryData<Prefs>(KEY, old => ({ ...old, ...change }));
+    },
+    onError: (_, change) => {
+      const [id, value] = Object.entries(change)[0];
+      qc.setQueryData<Prefs>(KEY, old => ({ ...old, [id]: !value }));
+      showToast("That change wasn't saved. Try again.", "error");
+    },
+  });
 
   return (
-    <View style={s.root}>
-      <View style={s.header}>
-        <Pressable onPress={() => router.back()} style={s.backBtn} hitSlop={8}>
-          <ChevronLeft size={20} color="#374151" />
-        </Pressable>
-        <Text style={s.title}>Notifications</Text>
-        <View style={{ width: 36 }} />
-      </View>
-
-      {loading ? (
-        <View style={s.loader}>
-          <ActivityIndicator color="#1E7C45" />
+    <View style={t.root}>
+      <BackHeader label="Profile" />
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32 }}>
+        <View style={t.top}>
+          <Text style={t.title} accessibilityRole="header">Notifications</Text>
+          {/* Nothing on the server reads these preferences yet. Remove this text when it does. */}
+          <Text style={t.sub}>
+            Your choices are saved, but the app doesn't use them yet. For now you only get messages about your plan, your doctor and your subscription.
+          </Text>
         </View>
-      ) : (
-        <View style={s.card}>
-          {settings.map((item, i) => (
-            <View key={item.id} style={[s.row, i < settings.length - 1 && s.rowBorder]}>
-              <View style={s.rowLeft}>
-                <Text style={s.rowLabel}>{item.label}</Text>
-                <Text style={s.rowSub}>{item.sub}</Text>
+
+        <View style={{ paddingTop: 8 }}>
+          {prefs ? SETTINGS.map(({ id, label, sub, initial }) => {
+            const value = prefs[id] ?? initial;
+            return (
+              <View key={id} style={r.row}>
+                <View style={{ flex: 1 }}>
+                  <Text style={r.title}>{label}</Text>
+                  <Text style={r.sub}>{sub}</Text>
+                </View>
+                <Toggle value={value} label={label} onToggle={next => save.mutate({ [id]: next })} />
               </View>
-              <Switch
-                value={item.value}
-                onValueChange={() => toggle(item.id)}
-                trackColor={{ false: "#E5E7EB", true: "#34B164" }}
-                thumbColor="#fff"
-              />
-            </View>
-          ))}
+            );
+          }) : isFetching ? (
+            <ActivityIndicator color={colors.teal[700]} style={{ marginVertical: 48 }} />
+          ) : (
+            <ErrorState message="Your choices didn't load." onRetry={() => refetch()} />
+          )}
         </View>
-      )}
 
-      <Text style={s.footer}>
-        Push notification permissions are managed via your device settings.
-      </Text>
+        <Pressable style={r.row} onPress={() => Linking.openSettings()} android_ripple={{ color: colors.teal[200] }} accessibilityRole="button">
+          <View style={{ flex: 1 }}>
+            <Text style={r.title}>Phone settings</Text>
+            <Text style={r.sub}>Allow or block all notifications from Mitihar</Text>
+          </View>
+          <ExternalLink size={18} color={colors.teal.muted} />
+        </Pressable>
+      </ScrollView>
     </View>
   );
 }
-
-const s = StyleSheet.create({
-  root:      { flex: 1, backgroundColor: "#F9FAFB" },
-  header:    { flexDirection: "row", alignItems: "center", justifyContent: "space-between", padding: 16, backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#E5E7EB" },
-  backBtn:   { width: 36, height: 36, borderRadius: 18, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center" },
-  title:     { fontSize: 18, fontWeight: "600", color: "#111827" },
-  loader:    { flex: 1, alignItems: "center", justifyContent: "center" },
-  card:      { backgroundColor: "#fff", borderTopWidth: 1, borderBottomWidth: 1, borderColor: "#E5E7EB", marginTop: 16 },
-  row:       { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 20, paddingVertical: 14 },
-  rowBorder: { borderBottomWidth: 1, borderBottomColor: "#F3F4F6" },
-  rowLeft:   { flex: 1, marginRight: 12 },
-  rowLabel:  { fontSize: 14, fontWeight: "500", color: "#111827" },
-  rowSub:    { fontSize: 12, color: "#6B7280", marginTop: 2 },
-  footer:    { fontSize: 12, color: "#9CA3AF", textAlign: "center", paddingHorizontal: 24, marginTop: 20, lineHeight: 18 },
-});

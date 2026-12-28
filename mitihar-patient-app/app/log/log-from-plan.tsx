@@ -3,7 +3,7 @@ import {
   View, Text, TextInput, ScrollView, Pressable, StyleSheet, ActivityIndicator,
 } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
-import { ChevronLeft } from "lucide-react-native";
+import { ChevronLeft } from "../../lib/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { logMeal } from "../../services/progress";
 import { getWeeklyPlan } from "../../services/meals";
@@ -38,7 +38,7 @@ export default function LogFromPlanScreen() {
       notes:             notes || undefined,
     }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY });
+      qc.invalidateQueries({ queryKey: QUERY_KEYS.PROGRESS });
       showToast("Meal logged! 🎉", "success");
       router.back();
     },

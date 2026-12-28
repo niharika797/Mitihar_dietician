@@ -4,7 +4,7 @@ import {
   ActivityIndicator, Alert,
 } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
-import { ChevronLeft, Info } from "lucide-react-native";
+import { ChevronLeft, Info } from "../../lib/icons";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { editMealLog, deleteMealLog } from "../../services/progress";
 import { useToast } from "../../components/shared";
@@ -34,7 +34,7 @@ export default function EditLogScreen() {
       notes:             notes || undefined,
     }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY });
+      qc.invalidateQueries({ queryKey: QUERY_KEYS.PROGRESS });
       showToast("Log updated! ✅", "success");
       router.back();
     },
@@ -44,7 +44,7 @@ export default function EditLogScreen() {
   const deleteMut = useMutation({
     mutationFn: () => deleteMealLog(id),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY });
+      qc.invalidateQueries({ queryKey: QUERY_KEYS.PROGRESS });
       showToast("Log deleted", "success");
       router.back();
     },

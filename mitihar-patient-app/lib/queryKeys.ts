@@ -18,6 +18,7 @@ export const QUERY_KEYS = {
   DAILY_CHOICES:  (date: string) => ["meal-plan", "choices", date] as const,
 
   // Progress
+  PROGRESS:       ["progress"] as const, // prefix of every key below: invalidate after logging food
   TODAY:          ["progress", "today"] as const,
   WEEKLY_REPORT:  ["progress", "weekly-report"] as const,
   WEIGHT_HISTORY: (days: number) => ["progress", "weight-history", days] as const,

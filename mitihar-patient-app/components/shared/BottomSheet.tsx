@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
-import { View, Pressable, StyleSheet, ScrollView, useWindowDimensions } from "react-native";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useFocusEffect } from "expo-router";
+import { BackHandler, Keyboard, View, Pressable, StyleSheet, ScrollView, useWindowDimensions } from "react-native";
 import Animated, {
   useSharedValue, useAnimatedStyle,
   withTiming, Easing, runOnJS,
@@ -10,15 +11,38 @@ interface BottomSheetProps {
   onClose: () => void;
   children: React.ReactNode;
   maxHeight?: number;
+  /** false when the content scrolls by itself, such as a wheel picker. */
+  scroll?: boolean;
 }
 
-export function BottomSheet({ open, onClose, children, maxHeight }: BottomSheetProps) {
+export function BottomSheet({ open, onClose, children, maxHeight, scroll = true }: BottomSheetProps) {
   const { height: screenHeight } = useWindowDimensions();
   const effectiveMaxHeight = maxHeight ?? screenHeight * 0.9;
 
   const translateY = useSharedValue(screenHeight);
   const backdropOpacity = useSharedValue(0);
   const [mounted, setMounted] = useState(open);
+
+  // The app draws edge to edge, so the keyboard covers the sheet instead of pushing it up.
+  const [keyboard, setKeyboard] = useState(0);
+  useEffect(() => {
+    if (!open) { setKeyboard(0); return; }
+    const subs = [
+      Keyboard.addListener("keyboardDidShow", e => setKeyboard(e.endCoordinates.height)),
+      Keyboard.addListener("keyboardDidHide", () => setKeyboard(0)),
+    ];
+    return () => subs.forEach(sub => sub.remove());
+  }, [open]);
+
+  // Android's Back button closes the sheet, not the screen behind it. Only while its
+  // screen is in front: tabs stay mounted, and an open sheet there would swallow Back.
+  const close = useRef(onClose);
+  close.current = onClose;
+  useFocusEffect(useCallback(() => {
+    if (!open) return;
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => { close.current(); return true; });
+    return () => sub.remove();
+  }, [open]));
 
   useEffect(() => {
     if (open) {
@@ -54,13 +78,15 @@ export function BottomSheet({ open, onClose, children, maxHeight }: BottomSheetP
       <Animated.View style={[s.sheet, { maxHeight: effectiveMaxHeight }, sheetStyle]}>
         {/* Drag handle */}
         <View style={s.handle} />
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={s.content}
-          keyboardShouldPersistTaps="handled"
-        >
-          {children}
-        </ScrollView>
+        {scroll ? (
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={[s.content, { paddingBottom: 32 + keyboard }]}
+            keyboardShouldPersistTaps="handled"
+          >
+            {children}
+          </ScrollView>
+        ) : <View style={[s.content, { paddingBottom: 32 + keyboard }]}>{children}</View>}
       </Animated.View>
     </View>
   );

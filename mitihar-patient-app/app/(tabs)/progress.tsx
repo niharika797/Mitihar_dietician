@@ -1,287 +1,309 @@
 import React, { useState, useCallback } from "react";
-import {
-  View, Text, ScrollView, Pressable, StyleSheet, ActivityIndicator, TextInput, useWindowDimensions,
-} from "react-native";
+import { ActivityIndicator, Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useFocusEffect } from "expo-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react-native";
-import { LineChart } from "react-native-gifted-charts";
-import Animated, { FadeInDown, Easing } from "react-native-reanimated";
+import { CopilotStep, walkthroughable } from "react-native-copilot";
 import * as Haptics from "expo-haptics";
+import { Flame } from "../../lib/icons";
 import { QUERY_KEYS } from "../../lib/queryKeys";
-import { getTodaySummary, logWeight, getWeightHistory, getStreak } from "../../services/progress";
+import { localDate } from "../../lib/localDate";
+import { getApiError } from "../../lib/getApiError";
+import { getTodaySummary, logWeight, getWeightHistory, getStreak, getWeeklyReport } from "../../services/progress";
+import { getRequestStatus } from "../../services/profile";
 import { useAuthStore } from "../../store/useAuthStore";
 import { useProgressStore } from "../../store/useProgressStore";
-import { BottomSheet, useToast, ScreenHeader, ErrorState, Card, Button, AnimatedPressable } from "../../components/shared";
-import { colors, spacing, iconSize, typography } from "../../constants/theme";
-import { getApiError } from "../../lib/getApiError";
+import { BottomSheet, useToast, ErrorState, AnimatedPressable } from "../../components/shared";
+import { r } from "../../components/MealRow";
+import { DoctorHero } from "../../components/NextMealHero";
+import { WeekDays, WeightChart, shortDate } from "../../components/ProgressCharts";
+import { WeightWheel } from "../../components/WeightWheel";
+import { colors } from "../../constants/theme";
 import type { WeightEntry } from "../../types";
-import { CopilotStep, walkthroughable } from "react-native-copilot";
 
-// ScreenHeader is already forwardRef (see components/shared/ScreenHeader.tsx)
-// specifically so it stays drop-in compatible with react-native-copilot's
-// walkthroughable(), which needs a ref to measure the target on screen.
-const CopilotScreenHeader = walkthroughable(ScreenHeader);
+// View forwards its ref, which react-native-copilot needs to measure the header.
+const CopilotView = walkthroughable(View);
 
-const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
+const MIN_KG = 20, MAX_KG = 300;
+const oneDecimal = (kg: number) => Math.round(kg * 10) / 10;
 
-type BarData = { value: number; label?: string; frontColor?: string };
+const isLapsed = (e: unknown) => (e as any)?.response?.status === 402;
+const spinner = <ActivityIndicator color={colors.teal[700]} style={{ marginVertical: 48 }} />;
 
 export default function ProgressScreen() {
   const qc = useQueryClient();
   const { showToast } = useToast();
-  const profile = useAuthStore(s => s.profile);
-  const { hydrateSummary, hydrateWeightHistory, appendWeightEntry } = useProgressStore();
+  const profile = useAuthStore(st => st.profile);
+  const setProfile = useAuthStore(st => st.setProfile);
+  const hydrateSummary = useProgressStore(st => st.hydrateSummary);
+  const isSubscribed = profile?.subscription_status === "active";
 
   const [weightSheet, setWeightSheet] = useState(false);
-  const [tempWeight,  setTempWeight]  = useState("");
+  const [startWeight, setStartWeight] = useState(50); // what the sheet opened at
+  const [wheelWeight, setWheelWeight] = useState(50);
+  const [wheelMoving, setWheelMoving] = useState(false);
+  const [typed, setTyped] = useState<string | null>(null); // null: the wheel is showing
+  const [opened, setOpened] = useState(0);
 
-  const localWeight = useProgressStore(s => s.localWeight);
-  const weightHistory = useProgressStore(s => s.weightHistory);
-
-  const { data: today, isLoading } = useQuery({
+  // Every /progress endpoint answers 402 without a subscription.
+  const { data: today } = useQuery({
     queryKey: QUERY_KEYS.TODAY,
     queryFn: getTodaySummary,
-    refetchInterval: 60_000,
+    enabled: isSubscribed,
+    refetchInterval: (q) => isLapsed(q.state.error) ? false : 60_000,
   });
 
-  const { data: weightData, isError: weightError, refetch: refetchWeight } = useQuery({
-    queryKey: QUERY_KEYS.WEIGHT_HISTORY(30),
-    queryFn: () => getWeightHistory(30),
+  const { data: weights, isLoading: weightsLoading, refetch: refetchWeights } = useQuery({
+    queryKey: QUERY_KEYS.WEIGHT_HISTORY(365),
+    queryFn: () => getWeightHistory(365),
+    enabled: isSubscribed,
   });
 
   const { data: streakData } = useQuery({
     queryKey: QUERY_KEYS.STREAK,
     queryFn: getStreak,
     staleTime: 1000 * 60 * 5,
+    enabled: isSubscribed,
   });
 
-  React.useEffect(() => { if (weightData) hydrateWeightHistory(weightData); }, [weightData]);
+  // Last 7 days, oldest first, ending today
+  const { data: week, isLoading: weekLoading, refetch: refetchWeek } = useQuery({
+    queryKey: QUERY_KEYS.WEEKLY_REPORT,
+    queryFn: getWeeklyReport,
+    enabled: isSubscribed,
+  });
+
+  const { data: reqStatus, isFetched: reqFetched } = useQuery({
+    queryKey: QUERY_KEYS.REQUEST_STATUS,
+    queryFn: getRequestStatus,
+    enabled: !!profile && !isSubscribed,
+  });
+
   React.useEffect(() => { if (today) hydrateSummary(today); }, [today]);
 
   useFocusEffect(useCallback(() => {
     qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY });
-    qc.invalidateQueries({ queryKey: QUERY_KEYS.WEIGHT_HISTORY(30) });
+    qc.invalidateQueries({ queryKey: QUERY_KEYS.WEIGHT_HISTORY(365) });
   }, [qc]));
 
-  const currentWeight = localWeight ?? profile?.weight_kg ?? 0;
-  const targetWeight  = profile?.target_weight_kg ?? null;
-  const streak    = streakData?.streak_days ?? 0;
+  // New accounts start with a weight of 0, meaning none yet.
+  const currentWeight = weights?.[weights.length - 1]?.weight_kg ?? profile?.weight_kg ?? 0;
+  const targetWeight = profile?.target_weight_kg ?? null;
+  const toGoal = targetWeight === null ? 0 : Math.abs(currentWeight - targetWeight);
+  const recent = (weights ?? []).slice(-7);
 
-  // chart data — last 7 weight entries (guard: weightHistory may be undefined on first load)
-  const chartData: BarData[] = (Array.isArray(weightHistory) ? weightHistory : []).slice(-7).map(e => ({
-    value: e.weight_kg,
-    label: e.date.slice(5), // MM-DD
-  }));
+  const newWeight = typed === null ? wheelWeight : oneDecimal(Number(typed.replace(",", ".")));
+  const validWeight = newWeight >= MIN_KG && newWeight <= MAX_KG;
+  const canSave = validWeight && !wheelMoving;
+  const change = newWeight - currentWeight;
 
-  const { width: screenWidth } = useWindowDimensions();
-  const weightValues = chartData.map(d => d.value);
-
-  // ── Mutations ─────────────────────────────────────────────────────────────
   const weightMut = useMutation({
     mutationFn: (w: number) => logWeight(w),
-    onSuccess:  (_, w) => {
-      const entry: WeightEntry = { date: new Date().toISOString().slice(0, 10), weight_kg: w };
-      appendWeightEntry(entry);
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.WEIGHT_HISTORY(30) });
+    onSuccess: (_, w) => {
+      const date = localDate();
+      qc.setQueryData<WeightEntry[]>(QUERY_KEYS.WEIGHT_HISTORY(365), old =>
+        old && [...old.filter(e => e.date !== date), { date, weight_kg: w }]);
+      if (profile) setProfile({ ...profile, weight_kg: w });
+      qc.invalidateQueries({ queryKey: QUERY_KEYS.WEIGHT_HISTORY(365) });
+      qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY }); // the calorie target follows the weight
+      Keyboard.dismiss();
       setWeightSheet(false);
-      showToast("Weight logged! ⚖️", "success");
+      showToast("Weight saved", "success");
     },
-    onError: (err) => showToast(getApiError(err, "Failed to log weight"), "error"),
+    onError: (err) => showToast(getApiError(err, "Your weight wasn't saved. Try again."), "error"),
   });
 
-  const STREAK_DOTS = [true, true, true, true, false, true, true];
-  const STREAK_LABELS = ["M","T","W","T","F","S","S"];
+  const openSheet = () => {
+    const start = Math.min(MAX_KG, Math.max(MIN_KG, oneDecimal(currentWeight || 50)));
+    setStartWeight(start);
+    setWheelWeight(start);
+    setWheelMoving(false);
+    setTyped(null);
+    setOpened(n => n + 1);
+    setWeightSheet(true);
+  };
 
-  if (isLoading) return <View style={s.loader}><ActivityIndicator size="large" color={colors.brand[600]} /></View>;
+  const save = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (newWeight !== startWeight) return weightMut.mutate(newWeight);
+    // Nothing was changed: ask, because a tap by mistake would block updates for 28 days.
+    Alert.alert(`Is your weight ${newWeight} kg?`, "You can only update it once every 28 days.", [
+      { text: "Go back", style: "cancel" },
+      { text: "Save", onPress: () => weightMut.mutate(newWeight) },
+    ]);
+  };
+
+  let hero: React.ReactNode;
+  if (!profile || (isSubscribed ? weightsLoading : !reqFetched)) {
+    hero = <ActivityIndicator color="#fff" style={{ marginVertical: 48 }} />;
+  } else if (!isSubscribed) {
+    hero = <DoctorHero requestStatus={reqStatus?.status} hasDoctor={!!profile.doctor_id} />;
+  } else {
+    hero = (
+      <>
+        <Text style={s.title} accessibilityRole="header">{currentWeight ? `${currentWeight} kg` : "Add your weight"}</Text>
+        <Text style={s.sub}>
+          {!currentWeight ? (targetWeight === null ? "You haven't added it yet." : `Your goal is ${targetWeight} kg`)
+            : targetWeight === null ? "Your weight now. No goal set."
+            : toGoal < 0.05 ? `You're at your goal of ${targetWeight} kg`
+            : `${toGoal.toFixed(1)} kg from your goal of ${targetWeight} kg`}
+        </Text>
+        <AnimatedPressable style={s.update} onPress={openSheet} accessibilityRole="button">
+          <Text style={s.updateText}>{currentWeight ? "Update weight" : "Add weight"}</Text>
+        </AnimatedPressable>
+      </>
+    );
+  }
+
+  const daysLogged = Object.values(week ?? {}).filter(d => d.calories_consumed > 0).length;
 
   return (
     <View style={s.root}>
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.scroll}>
-        <CopilotStep text="Track your weight, streaks, and macros over time." order={3} name="progress">
-          <CopilotScreenHeader title="My Progress" />
-        </CopilotStep>
-
-        <View style={s.body}>
-          <Text style={s.sectionLabel}>TODAY</Text>
-
-          {/* Weight card */}
-          <Animated.View entering={FadeInDown.duration(400).easing(EASE_OUT)}>
-            <MetricCard
-              icon={<Text style={{ fontSize: 20 }}>⚖️</Text>}
-              label="⚖️ Weight"
-              value={`${currentWeight} kg`}
-              note={targetWeight ? `Goal: ${targetWeight} kg` : undefined}
-              noteColor={colors.brand[600]}
-              onLog={() => { setTempWeight(currentWeight.toString()); setWeightSheet(true); }}
-            />
-          </Animated.View>
-
-          {/* Weight journey */}
-          <Text style={[s.sectionLabel, { marginTop: 8 }]}>WEIGHT JOURNEY</Text>
-          <Animated.View entering={FadeInDown.delay(80).duration(400).easing(EASE_OUT)}>
-            <Card style={{ marginBottom: spacing.lg }}>
-              <View style={s.weightGrid}>
-                <StatPair label="Current" value={`${currentWeight} kg`} highlight />
-                <StatPair label="Goal"    value={targetWeight !== null ? `${targetWeight} kg` : "Not set"} />
-                <StatPair label="Left"    value={targetWeight !== null ? `${Math.abs(currentWeight - targetWeight).toFixed(1)} kg` : "—"} />
-                <StatPair label="Streak"  value={`${streak}d`} />
-              </View>
-              {weightError ? (
-                <ErrorState message="Could not load your weight history" onRetry={() => refetchWeight()} />
-              ) : chartData.length > 1 ? (
-                <View style={s.chartWrap}>
-                  <LineChart
-                    data={chartData}
-                    color={colors.brand[600]}
-                    thickness={2.5}
-                    curved
-                    hideDataPoints={false}
-                    dataPointsColor={colors.brand[600]}
-                    dataPointsRadius={4}
-                    startFillColor={colors.brand[100]}
-                    endFillColor={colors.brand[100]}
-                    startOpacity={0.3}
-                    endOpacity={0.05}
-                    areaChart
-                    width={screenWidth - 48}
-                    height={180}
-                    yAxisTextStyle={{ fontSize: 10, color: colors.gray[400] }}
-                    xAxisLabelTextStyle={{ fontSize: 9, color: colors.gray[400] }}
-                    noOfSections={4}
-                    hideRules
-                    xAxisThickness={0}
-                    yAxisThickness={0}
-                  />
-                </View>
-              ) : (
-                <Text style={s.noData}>Log your weight to see the trend</Text>
-              )}
-            </Card>
-          </Animated.View>
-
-          {/* Streak */}
-          <Text style={s.sectionLabel}>STREAK</Text>
-          <Animated.View entering={FadeInDown.delay(160).duration(400).easing(EASE_OUT)}>
-            <Card>
-              <Text style={s.streakBig}>🔥 {streak} Day Streak!</Text>
-              <Text style={s.streakSub}>Keep logging every day</Text>
-              <View style={s.dotRow}>
-                {STREAK_DOTS.map((done, i) => (
-                  <View key={i} style={s.dotCol}>
-                    <Text style={s.dotLabel}>{STREAK_LABELS[i]}</Text>
-                    <View style={[s.dot, done && s.dotDone]} />
-                  </View>
-                ))}
-              </View>
-            </Card>
-          </Animated.View>
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32 }}>
+        <View style={s.top}>
+          <CopilotStep text="Track your weight, streaks, and macros over time." order={3} name="progress">
+            <CopilotView style={s.header}>
+              <Text style={s.headerText}>Progress</Text>
+            </CopilotView>
+          </CopilotStep>
+          {hero}
         </View>
+
+        {isSubscribed ? (
+          <>
+            <Text style={s.section} accessibilityRole="header">Last 7 days</Text>
+            {week ? (
+              <>
+                <Text style={s.note}>Food logged on {daysLogged} of 7 days</Text>
+                <WeekDays report={week} />
+              </>
+            ) : weekLoading ? spinner : (
+              <ErrorState message="Your week didn't load." onRetry={() => refetchWeek()} />
+            )}
+
+            {streakData && (
+              <View style={[r.row, s.streak]}>
+                <Flame size={20} color={colors.teal[700]} />
+                <View style={{ flex: 1 }}>
+                  <Text style={r.title}>{streakData.streak_days}-day streak</Text>
+                  <Text style={r.sub}>{streakData.streak_days ? "Log food every day to keep it going" : "Log food today to start one"}</Text>
+                </View>
+              </View>
+            )}
+
+            <Text style={s.section} accessibilityRole="header">Weight over time</Text>
+            {weights ? (
+              recent.length > 1 ? <WeightChart entries={recent} /> : (
+                <Text style={s.note}>
+                  {recent.length
+                    ? `${recent[0].weight_kg} kg on ${shortDate(recent[0].date)}. A chart shows here once there are two updates.`
+                    : "No updates yet. Your weight changes will show here."}
+                </Text>
+              )
+            ) : weightsLoading ? spinner : (
+              <ErrorState message="Your weight history didn't load." onRetry={() => refetchWeights()} />
+            )}
+          </>
+        ) : !!currentWeight && (
+          <View style={[r.row, { marginTop: 8 }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={r.title}>Weight</Text>
+              {targetWeight !== null && <Text style={r.sub}>Goal {targetWeight} kg</Text>}
+            </View>
+            <Text style={r.value}>{currentWeight} kg</Text>
+          </View>
+        )}
       </ScrollView>
 
-      {/* ── Weight Sheet ── */}
-      <BottomSheet open={weightSheet} onClose={() => setWeightSheet(false)}>
-        <View style={sh.gap}>
-          <Text style={sh.title}>Log Your Weight</Text>
-          <View style={sh.weightRow}>
-            <TextInput
-              style={sh.weightInput}
-              value={tempWeight}
-              onChangeText={setTempWeight}
-              keyboardType="decimal-pad"
-              textAlign="center"
-              placeholder="74.5"
-            />
-            <Text style={sh.kgLabel}>kg</Text>
+      <BottomSheet open={weightSheet} onClose={() => { Keyboard.dismiss(); setWeightSheet(false); }} scroll={false}>
+        <View style={{ gap: 16 }}>
+          <View>
+            <Text style={sh.title}>{currentWeight ? "Update your weight" : "Add your weight"}</Text>
+            <Text style={r.sub}>You can do this once every 28 days.</Text>
           </View>
-          {parseFloat(tempWeight) > 0 && parseFloat(tempWeight) < currentWeight && (
-            <Text style={sh.weightGood}>↓ Down {(currentWeight - parseFloat(tempWeight)).toFixed(1)}kg 🎉</Text>
+          {typed === null ? (
+            <View pointerEvents={weightMut.isPending ? "none" : "auto"}>
+              <WeightWheel
+                key={opened}
+                value={wheelWeight}
+                min={MIN_KG}
+                max={MAX_KG}
+                onChange={setWheelWeight}
+                onMoving={setWheelMoving}
+                onType={() => { setWheelMoving(false); setTyped(String(wheelWeight)); }}
+              />
+            </View>
+          ) : (
+            <View>
+              <View style={sh.inputRow}>
+                <TextInput
+                  style={sh.input}
+                  value={typed}
+                  onChangeText={setTyped}
+                  keyboardType="decimal-pad"
+                  maxLength={6}
+                  autoFocus
+                  selectTextOnFocus
+                  editable={!weightMut.isPending}
+                  accessibilityLabel="Weight in kilograms"
+                />
+                <Text style={sh.unit}>kg</Text>
+              </View>
+              {!!typed && !validWeight && <Text style={[sh.change, { marginTop: 8 }]}>Enter a weight from {MIN_KG} to {MAX_KG} kg</Text>}
+              <Pressable
+                style={sh.link}
+                disabled={weightMut.isPending}
+                onPress={() => { Keyboard.dismiss(); if (validWeight) setWheelWeight(newWeight); setTyped(null); }}
+                accessibilityRole="button"
+              >
+                <Text style={sh.linkText}>Scroll instead</Text>
+              </Pressable>
+            </View>
           )}
-          <Button label="Save" onPress={() => weightMut.mutate(parseFloat(tempWeight)||currentWeight)} loading={weightMut.isPending} haptic />
+          {currentWeight > 0 && (
+            <Text style={sh.change}>
+              {!canSave ? " " : Math.abs(change) < 0.05 ? "Same as before" : `${Math.abs(change).toFixed(1)} kg ${change < 0 ? "less" : "more"} than before`}
+            </Text>
+          )}
+          <AnimatedPressable
+            style={[sh.cta, !canSave && { opacity: 0.5 }]}
+            disabled={!canSave || weightMut.isPending}
+            onPress={save}
+            accessibilityRole="button"
+          >
+            {weightMut.isPending ? <ActivityIndicator color="#fff" /> : <Text style={sh.ctaText}>{canSave ? `Save ${newWeight.toFixed(1)} kg` : "Save"}</Text>}
+          </AnimatedPressable>
         </View>
       </BottomSheet>
     </View>
   );
 }
 
-// ── Sub-components ─────────────────────────────────────────────────────────
-function MetricCard({ icon, label, value, pct, barColor, note, noteColor, onLog }: {
-  icon: React.ReactNode; label: string; value: string;
-  pct?: number; barColor?: string; note?: string; noteColor?: string;
-  onLog: () => void;
-}) {
-  return (
-    <View style={s.metricCard}>
-      <View style={s.metricIcon}>{icon}</View>
-      <View style={s.metricBody}>
-        <View style={s.metricRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={s.metricVal}>{value}</Text>
-            {pct !== undefined && (
-              <>
-                <View style={s.bar}><View style={[s.barFill, { width: `${pct}%` as any, backgroundColor: barColor }]} /></View>
-                <Text style={s.metricNote}>{note ?? `${pct}%`}</Text>
-              </>
-            )}
-            {note !== undefined && pct === undefined && (
-              <Text style={[s.metricNote, noteColor ? { color: noteColor } : {}]}>{note}</Text>
-            )}
-          </View>
-          <AnimatedPressable onPress={onLog} style={s.logBtn}>
-            <Plus size={iconSize.sm} color="#1E7C45" />
-            <Text style={s.logBtnText}>Log</Text>
-          </AnimatedPressable>
-        </View>
-      </View>
-    </View>
-  );
-}
-
-function StatPair({ label, value, highlight }: { label: string; value: string; highlight?: boolean }) {
-  return (
-    <View style={s.statPair}>
-      <Text style={s.statVal}>{value}</Text>
-      <Text style={[s.statLabel, highlight && { color: "#1E7C45" }]}>{label}</Text>
-    </View>
-  );
-}
+const SEMI = "Inter_600SemiBold";
+const REG = "Inter_400Regular";
+const INK = colors.teal[900];
 
 const s = StyleSheet.create({
-  root:       { flex: 1, backgroundColor: "#F9FAFB" },
-  loader:     { flex: 1, alignItems: "center", justifyContent: "center" },
-  scroll:     { paddingBottom: 32 },
-  body:       { paddingHorizontal: 20, paddingTop: 16 },
-  sectionLabel:{ fontSize: 11, fontWeight: "600", color: "#374151", letterSpacing: 1, marginBottom: 10 },
-  metricCard: { flexDirection: "row", alignItems: "flex-start", gap: 12, backgroundColor: "#fff", borderRadius: 12, borderWidth: 1, borderColor: "#E5E7EB", padding: 14, marginBottom: 10 },
-  metricIcon: { width: 44, height: 44, borderRadius: 10, backgroundColor: "#F9FAFB", alignItems: "center", justifyContent: "center" },
-  metricBody: { flex: 1 },
-  metricRow:  { flexDirection: "row", alignItems: "flex-start" },
-  metricVal:  { ...typography.statValue },
-  bar:        { height: 6, backgroundColor: "#E5E7EB", borderRadius: 99, marginTop: 6, overflow: "hidden" },
-  barFill:    { height: "100%", borderRadius: 99 },
-  metricNote: { fontSize: 11, color: "#9CA3AF", marginTop: 3 },
-  logBtn:     { flexDirection: "row", alignItems: "center", gap: 4, height: 32, paddingHorizontal: 12, borderRadius: 99, backgroundColor: "#F0FDF4" },
-  logBtnText: { fontSize: 13, fontWeight: "500", color: "#1E7C45" },
-  weightGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12, marginBottom: 14 },
-  statPair:   { alignItems: "center", minWidth: "40%" },
-  statVal:    { ...typography.statValue },
-  statLabel:  { fontSize: 12, color: "#6B7280", marginTop: 2 },
-  chartWrap:  { marginTop: 4, marginLeft: -8 },
-  noData:     { fontSize: 12, color: "#9CA3AF", textAlign: "center", paddingVertical: 16 },
-  streakBig:  { fontSize: 20, fontWeight: "700", color: "#D97706" },
-  streakSub:  { fontSize: 13, color: "#6B7280", marginTop: 4 },
-  dotRow:     { flexDirection: "row", gap: 8, marginTop: 12 },
-  dotCol:     { alignItems: "center", gap: 4 },
-  dotLabel:   { fontSize: 10, color: "#9CA3AF" },
-  dot:        { width: 10, height: 10, borderRadius: 5, backgroundColor: "#E5E7EB" },
-  dotDone:    { backgroundColor: "#34B164" },
+  root:       { flex: 1, backgroundColor: "#fff" },
+  top:        { backgroundColor: colors.teal[700], paddingBottom: 20, borderBottomLeftRadius: 28, borderBottomRightRadius: 28 },
+  header:     { minHeight: 48, justifyContent: "center", paddingHorizontal: 20, marginTop: 6 },
+  headerText: { fontSize: 15, fontFamily: SEMI, color: "#fff" },
+  title:      { fontSize: 34, lineHeight: 39, letterSpacing: -1, fontFamily: SEMI, color: "#fff", paddingHorizontal: 20, paddingTop: 6 },
+  sub:        { fontSize: 15, lineHeight: 21, fontFamily: REG, color: colors.teal[300], paddingHorizontal: 20, paddingTop: 6 },
+  update:     { alignSelf: "flex-start", minHeight: 48, justifyContent: "center", marginLeft: 20, marginTop: 16, paddingHorizontal: 20, borderRadius: 14, borderWidth: 1.5, borderColor: colors.teal[400] },
+  updateText: { fontSize: 15, fontFamily: SEMI, color: "#fff" },
+  section:    { fontSize: 20, fontFamily: SEMI, color: INK, paddingHorizontal: 20, paddingTop: 24 },
+  note:       { fontSize: 15, lineHeight: 21, fontFamily: REG, color: colors.teal.muted, paddingHorizontal: 20, paddingTop: 4, paddingBottom: 8 },
+  streak:     { borderTopWidth: 1, borderTopColor: colors.teal[200] },
 });
 
 const sh = StyleSheet.create({
-  gap:         { gap: 16 },
-  title:       { fontSize: 18, fontWeight: "600", color: "#111827" },
-  weightRow:   { flexDirection: "row", alignItems: "center", gap: 10, alignSelf: "center" },
-  weightInput: { width: 100, height: 64, borderRadius: 12, borderWidth: 1.5, borderColor: "#1E7C45", fontSize: 28, fontWeight: "700", color: "#111827" },
-  kgLabel:     { fontSize: 20, fontWeight: "600", color: "#374151" },
-  weightGood:  { textAlign: "center", fontSize: 13, color: "#34B164", fontWeight: "500" },
+  title:    { fontSize: 20, fontFamily: SEMI, color: INK },
+  inputRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8 },
+  input:    { minWidth: 120, fontSize: 36, fontFamily: SEMI, color: INK, textAlign: "center", borderBottomWidth: 2, borderBottomColor: colors.teal[700], paddingVertical: 6 },
+  unit:     { fontSize: 15, fontFamily: REG, color: colors.teal.muted },
+  change:   { fontSize: 15, fontFamily: REG, color: colors.teal.muted, textAlign: "center" },
+  link:     { minHeight: 48, alignItems: "center", justifyContent: "center" },
+  linkText: { fontSize: 15, fontFamily: SEMI, color: colors.teal[700] },
+  cta:      { minHeight: 52, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: colors.teal[700] },
+  ctaText:  { fontSize: 15, fontFamily: SEMI, color: "#fff" },
 });

@@ -56,8 +56,14 @@ export async function requestDoctor(doctor_id: number) {
 
 // ── GET /patients/request-status ──────────────────────────────────────────
 export async function getRequestStatus(): Promise<RequestStatusResponse> {
-  const { data } = await api.get("/patients/request-status");
-  return data;
+  try {
+    const { data } = await api.get("/patients/request-status");
+    return data;
+  } catch (e: any) {
+    // 404 means the patient never sent a request: an answer, not a failure.
+    if (e?.response?.status === 404) return { status: "none" };
+    throw e;
+  }
 }
 
 // ── GET /patients/doctors ──────────────────────────────────────────────────

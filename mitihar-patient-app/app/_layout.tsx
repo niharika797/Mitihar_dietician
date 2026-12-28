@@ -1,7 +1,9 @@
 import "../global.css";
+import "../lib/androidBoldTextFix";
 import React, { useEffect, useRef, useState } from "react";
 import { LogBox, Text, View } from "react-native";
 import { Stack, useRouter, useSegments } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Sentry from "@sentry/react-native";
 
 // Crash reporting. DSN comes from EXPO_PUBLIC_SENTRY_DSN (eas.json env) —
@@ -31,15 +33,15 @@ import {
 import { useBiometricStore } from "../store/useBiometricStore";
 import { StatusBar } from "expo-status-bar";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  useFonts,
-  Inter_400Regular,
-  Inter_500Medium,
-  Inter_600SemiBold,
-  Inter_700Bold,
-  Inter_800ExtraBold,
-} from "@expo-google-fonts/inter";
+// Subpath imports: the package index would bundle all 18 Inter files.
+import { useFonts } from "@expo-google-fonts/inter/useFonts";
+import { Inter_400Regular } from "@expo-google-fonts/inter/400Regular";
+import { Inter_500Medium } from "@expo-google-fonts/inter/500Medium";
+import { Inter_600SemiBold } from "@expo-google-fonts/inter/600SemiBold";
+import { Inter_700Bold } from "@expo-google-fonts/inter/700Bold";
+import { Inter_800ExtraBold } from "@expo-google-fonts/inter/800ExtraBold";
 import * as SplashScreen from "expo-splash-screen";
+import { colors } from "../constants/theme";
 import { ToastProvider } from "../components/shared";
 import SplashAnimation from "../components/SplashAnimation";
 import BiometricGate from "../components/BiometricGate";
@@ -63,6 +65,26 @@ import type { PatientProfile } from "../types";
 function isOnboardingComplete(profile: PatientProfile | null): boolean {
   if (!profile) return false;
   return !!profile.disclaimer_accepted_at;
+}
+
+const TEAL_SCREENS = [
+  "(tabs)", "(tabs)/meals", "(tabs)/progress", "(tabs)/profile", "meals/combo-detail",
+  "home/pantry", "home/shopping-list", "home/notifications",
+  "doctor/connection-status", "doctor/find-doctor", "doctor/activate",
+  "profile/edit-profile", "profile/notifications", "profile/account", "profile/about",
+];
+
+// The teal top of these screens runs up behind the phone's status bar; every
+// other screen keeps the white strip with dark icons.
+function StatusStrip({ height }: { height: number }) {
+  const segments: string[] = useSegments();
+  const isTeal = TEAL_SCREENS.includes(segments.join("/"));
+  return (
+    <>
+      <StatusBar style={isTeal ? "light" : "dark"} />
+      {isTeal && <View style={{ position: "absolute", top: 0, left: 0, right: 0, height, backgroundColor: colors.teal[700] }} />}
+    </>
+  );
 }
 
 // ── AuthGate — the single source of truth for post-auth routing ────────────
@@ -142,6 +164,7 @@ function RootLayout() {
     Inter_800ExtraBold,
   });
 
+  const insets = useSafeAreaInsets();
   const [splashDone, setSplashDone] = useState(false);
 
   useEffect(() => {
@@ -160,7 +183,8 @@ function RootLayout() {
   if (!fontsLoaded || isLoading) return null;
 
   if (!splashDone) {
-    return <SplashAnimation onFinish={() => setSplashDone(true)} />;
+    // White behind it, or the fade-out shows the phone's dark window as grey.
+    return <View style={{ flex: 1, backgroundColor: "#fff" }}><StatusBar style="dark" /><SplashAnimation onFinish={() => setSplashDone(true)} /></View>;
   }
 
   const SLIDE = {
@@ -190,6 +214,10 @@ function RootLayout() {
       }
     >
     <QueryClientProvider client={queryClient}>
+      {/* Android draws the app under the status and navigation bars; keep every
+          screen, sheet and toast clear of them here, once. */}
+      <View style={{ flex: 1, backgroundColor: "#fff", paddingTop: insets.top, paddingBottom: insets.bottom }}>
+      <StatusStrip height={insets.top} />
       <ToastProvider>
         <BiometricGate>
           <AuthGate>
@@ -201,6 +229,8 @@ function RootLayout() {
               <Stack.Screen name="doctor/activate"          options={SLIDE} />
               <Stack.Screen name="doctor/connection-status" options={SLIDE} />
               <Stack.Screen name="home/notifications" options={SLIDE} />
+              <Stack.Screen name="home/pantry"        options={SLIDE} />
+              <Stack.Screen name="home/shopping-list" options={SLIDE} />
               <Stack.Screen name="meals/meal-detail"    options={SLIDE} />
               <Stack.Screen name="meals/week-view"      options={SLIDE} />
               <Stack.Screen name="meals/plan-history"   options={SLIDE} />
@@ -215,10 +245,10 @@ function RootLayout() {
               <Stack.Screen name="profile/account"        options={SLIDE} />
               <Stack.Screen name="profile/about"          options={SLIDE} />
             </Stack>
-            <StatusBar style="dark" />
           </AuthGate>
         </BiometricGate>
       </ToastProvider>
+      </View>
     </QueryClientProvider>
     </Sentry.ErrorBoundary>
   );

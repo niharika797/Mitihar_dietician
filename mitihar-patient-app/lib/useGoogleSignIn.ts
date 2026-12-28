@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import * as WebBrowser from "expo-web-browser";
 import * as AuthSession from "expo-auth-session";
 import { discovery as googleDiscovery } from "expo-auth-session/providers/google";
@@ -26,6 +26,8 @@ export type GoogleSignInResult =
 export function useGoogleSignIn() {
   const loginSuccess = useAuthStore(s => s.loginSuccess);
   const setTokens = useAuthStore(s => s.setTokens);
+  // Must stay stable: useAuthRequest rebuilds the request and re-renders whenever extraParams change.
+  const [nonce] = useState(makeNonce);
 
   const [request, , promptAsync] = AuthSession.useAuthRequest(
     {
@@ -33,7 +35,7 @@ export function useGoogleSignIn() {
       redirectUri,
       scopes: ["openid", "profile", "email"],
       responseType: AuthSession.ResponseType.IdToken,
-      extraParams: { nonce: makeNonce() },
+      extraParams: { nonce },
     },
     googleDiscovery,
   );

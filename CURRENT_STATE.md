@@ -1,17 +1,18 @@
 # Current State
 
-_Last updated: 2026-09-11. Overwritten each session — no history here. Full narrative in docs/BUILD_TRACKER_ARCHIVE.md._
+_Last updated: 2026-12-28. Overwritten each session, no history here. Full narrative in docs/BUILD_TRACKER_ARCHIVE.md._
 
 ## Done this session
-- Re-verified working tree against HEAD (`5006cd0`, branch `feature/api-remediation-v0.2`) via `git diff --stat` + `git log -1` — no new commits, no code edits made this pass; state is unchanged from the prior session's writeup.
-- Confirmed uncommitted diffs still present: `database.py` (post-commit safety probe), `clean_dish_names.py` (rollback-on-error fix), `.gitignore`/`CLAUDE.md`; plus carried-over Google Sign-In (`lib/useGoogleSignIn.ts`, `login.tsx`/`register.tsx`, `gdpr_consent` in `auth.ts`, real client ID in `eas.json`, `expo-auth-session` dep) and doctor MFA QR fix (`Settings.tsx` → local `qrcode.react` render, no more secret sent to `api.qrserver.com`).
-- Confirmed `AUDIT_REPORT.md`, `.mcp.json`, `.ignore` still untracked; `scripts/drop_instructions.py` staged-renamed to `scripts/archive/`; `scripts/rename_dishes_gemini.py` staged-deleted.
+- Patient app redesigned: splash (locked, no more changes), Home, Meals, meal details, Progress with a scrolling weight wheel, pantry, shopping list, your doctor, find a doctor, enter a code, notifications, all of Profile.
+- Development build runs on two Android phones through Metro. JS changes need no rebuild.
+- All of it is uncommitted on `main`. Type check: 7 old errors, none new.
 
 ## Blockers / pending
-- `AUDIT_REPORT.md` C1 still open: `doctor.py:1409` `swap_weekly_combo` — `TypeError` on every call (`_fill_slot_dishes` missing `user_diet` param), feature dead in prod.
-- `AUDIT_REPORT.md` itself still uncommitted; only the `scripts/` batch of findings has been triaged/fixed, `app/` Major findings (architecture) not yet started.
-- Google sign-in + MFA QR fix (uncommitted) not yet committed or device-tested.
-- CI fix `27a8577` (quoted `SECRET_KEY`) landed Aug 7; not reconfirmed green this session. `/meal-plan/week` selectinload cost still unaddressed.
+- `docs/planning/ISSUES_AFTER_REDESIGN.md` lists every known bug, limit and unchecked item. Start with P1 to P3 (security and privacy).
+- P1: `forgot_password` in `app/routers/auth.py` logs a working reset link and sends no email.
+- Not tested for real: saving a weight or profile, doctor request, activation, log out, account deletion, iOS.
+- Old look remains on login, register, onboarding, plan history and the `log/*` screens.
+- Carried over from 2026-09-11, not rechecked: `AUDIT_REPORT.md` findings.
 
 ## Next action
-Fix C1 (`swap_weekly_combo`) in `doctor.py`, then commit `AUDIT_REPORT.md` plus the outstanding `database.py`/`clean_dish_names.py`/`.gitignore`/`CLAUDE.md` diffs and the Google sign-in/MFA fix; triage remaining `app/` Major findings next.
+Fix P1, then S1 to S5 (wrong calories, streak and macros), then the rest of the issues note.

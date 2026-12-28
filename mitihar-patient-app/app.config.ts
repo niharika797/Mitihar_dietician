@@ -1,3 +1,4 @@
+import { existsSync } from "fs";
 import { ExpoConfig, ConfigContext } from "expo/config";
 
 export default ({ config }: ConfigContext): ExpoConfig => ({
@@ -12,7 +13,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   splash: {
     image: "./assets/images/splash-icon.png",
     resizeMode: "contain",
-    backgroundColor: "#1E7C45",
+    backgroundColor: "#ffffff",
   },
   ios: {
     supportsTablet: false,
@@ -25,7 +26,11 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       backgroundColor: "#1E7C45",
     },
     package: "com.mitihar.patient",
-    googleServicesFile: "./google-services.json",
+    // The file is gitignored, so EAS builds get its path from a secret file variable.
+    // Without either, the app builds but push notifications are off.
+    googleServicesFile:
+      process.env.GOOGLE_SERVICES_JSON ??
+      (existsSync("./google-services.json") ? "./google-services.json" : undefined),
   },
   web: {
     bundler: "metro",
@@ -40,7 +45,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     [
       "expo-build-properties",
       {
-        android: { compileSdkVersion: 35, targetSdkVersion: 35, buildToolsVersion: "35.0.0" },
+        android: { compileSdkVersion: 36, targetSdkVersion: 36, buildToolsVersion: "36.0.0" },
       },
     ],
     [
@@ -60,6 +65,6 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   extra: {
     apiUrl: process.env.EXPO_PUBLIC_API_URL,
     googleClientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID,
-    eas: { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID ?? "your-eas-project-id" },
+    eas: { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID || "d7bbb025-4030-48bc-aa98-0b835d15f740" },
   },
 });

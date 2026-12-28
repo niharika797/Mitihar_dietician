@@ -1,7 +1,9 @@
 import React, { createContext, useContext, useState, useCallback, useRef } from "react";
 import { View, Text, StyleSheet } from "react-native";
 import Animated, { useSharedValue, useAnimatedStyle, withSpring, withDelay, withTiming, runOnJS } from "react-native-reanimated";
-import { CheckCircle, XCircle, Info } from "lucide-react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { CheckCircle, XCircle, Info } from "../../lib/icons";
+import { colors } from "../../constants/theme";
 
 type ToastType = "success" | "error" | "info";
 
@@ -18,21 +20,9 @@ interface ToastContextValue {
 const ToastContext = createContext<ToastContextValue | null>(null);
 
 const ICONS = {
-  success: <CheckCircle size={18} color="#166534" />,
-  error:   <XCircle    size={18} color="#991B1B" />,
-  info:    <Info       size={18} color="#1E40AF" />,
-};
-
-const BG: Record<ToastType, string> = {
-  success: "#DCFCE7",
-  error:   "#FEE2E2",
-  info:    "#DBEAFE",
-};
-
-const TEXT_COLOR: Record<ToastType, string> = {
-  success: "#166534",
-  error:   "#991B1B",
-  info:    "#1E40AF",
+  success: <CheckCircle size={20} color={colors.teal[700]} />,
+  error:   <XCircle     size={20} color={colors.error} />,
+  info:    <Info        size={20} color={colors.teal[700]} />,
 };
 
 function ToastItem({ item, onDone }: { item: ToastItem; onDone: () => void }) {
@@ -60,9 +50,9 @@ function ToastItem({ item, onDone }: { item: ToastItem; onDone: () => void }) {
   }));
 
   return (
-    <Animated.View style={[s.toast, { backgroundColor: BG[item.type] }, style]}>
+    <Animated.View style={[s.toast, style]} accessibilityLiveRegion="polite">
       {ICONS[item.type]}
-      <Text style={[s.msg, { color: TEXT_COLOR[item.type] }]} numberOfLines={2}>
+      <Text style={s.msg} numberOfLines={3}>
         {item.message}
       </Text>
     </Animated.View>
@@ -72,6 +62,7 @@ function ToastItem({ item, onDone }: { item: ToastItem; onDone: () => void }) {
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const counter = useRef(0);
+  const { top } = useSafeAreaInsets();
 
   const showToast = useCallback((message: string, type: ToastType = "info") => {
     const id = ++counter.current;
@@ -85,7 +76,7 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={{ showToast }}>
       {children}
-      <View style={s.container} pointerEvents="none">
+      <View style={[s.container, { top: top + 8 }]} pointerEvents="none">
         {toasts.map(t => (
           <ToastItem key={t.id} item={t} onDone={() => removeToast(t.id)} />
         ))}
@@ -103,7 +94,7 @@ export function useToast() {
 const s = StyleSheet.create({
   container: {
     position: "absolute",
-    top: 56, left: 16, right: 16,
+    left: 12, right: 12,
     zIndex: 9999,
     gap: 8,
   },
@@ -113,13 +104,15 @@ const s = StyleSheet.create({
     gap: 10,
     paddingHorizontal: 14,
     paddingVertical: 12,
-    borderRadius: 12,
-    boxShadow: "0px 2px 8px rgba(0,0,0,0.08)",
+    borderRadius: 14,
+    backgroundColor: "#fff",
+    boxShadow: "0px 4px 16px rgba(0,0,0,0.18)",
   },
   msg: {
     flex: 1,
     fontSize: 14,
-    fontWeight: "500",
-    lineHeight: 19,
+    fontFamily: "Inter_600SemiBold",
+    color: colors.teal[900],
+    lineHeight: 20,
   },
 });

@@ -4,7 +4,7 @@ import {
   ActivityIndicator, Animated, LayoutAnimation, UIManager, Platform,
 } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
-import { ChevronLeft, ThumbsUp, ThumbsDown, ChevronDown } from "lucide-react-native";
+import { ChevronLeft, ThumbsUp, ThumbsDown, ChevronDown } from "../../lib/icons";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { QUERY_KEYS } from "../../lib/queryKeys";
 import { getWeeklyPlan } from "../../services/meals";
@@ -194,7 +194,7 @@ export default function MealDetailScreen() {
       }),
     onSuccess: () => {
       setLogged(true);
-      qc.invalidateQueries({ queryKey: QUERY_KEYS.TODAY });
+      qc.invalidateQueries({ queryKey: QUERY_KEYS.PROGRESS });
       setTimeout(() => router.back(), 1400);
     },
     onError: () => showToast("Failed to log meal", "error"),
@@ -356,7 +356,7 @@ const s = StyleSheet.create({
   backLinkText: { color: G, fontSize: 14 },
 
   // Header
-  header:       { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingTop: 52, paddingBottom: 14, backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: BD },
+  header:       { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: 16, paddingTop: 14, paddingBottom: 14, backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: BD },
   backBtn:      { width: 36, height: 36, borderRadius: 18, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center" },
   headerCenter: { flex: 1, alignItems: "center" },
   headerType:   { fontSize: 12, fontWeight: "800", color: G, letterSpacing: 2.5 },

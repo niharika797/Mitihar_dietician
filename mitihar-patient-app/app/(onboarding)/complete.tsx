@@ -103,7 +103,7 @@ export default function CompleteScreen() {
 
 const s = StyleSheet.create({
   root:               { flex: 1, backgroundColor: "#fff" },
-  scroll:             { alignItems: "center", padding: 24, paddingTop: 48 },
+  scroll:             { alignItems: "center", padding: 24, paddingTop: 24 },
   center:             { alignItems: "center", marginBottom: 28 },
   successIcon:        { width: 80, height: 80, borderRadius: 40, backgroundColor: "#F0FDF4", borderWidth: 3, borderColor: "#34B164", alignItems: "center", justifyContent: "center", marginBottom: 20 },
   heading:            { fontSize: 24, fontWeight: "700", color: "#1E7C45", marginBottom: 6, textAlign: "center" },

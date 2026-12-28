@@ -66,7 +66,8 @@ export async function getWeightHistory(days = 30): Promise<WeightEntry[]> {
 // ── GET /progress/weekly-report ───────────────────────────────────────────
 export async function getWeeklyReport(): Promise<WeeklyReport> {
   const { data } = await api.get("/progress/weekly-report");
-  return data;
+  // Backend returns { daily: [{ date, ... }], totals, averages }
+  return Object.fromEntries((data?.daily ?? []).map((d: any) => [d.date, d]));
 }
 
 // ── GET /progress/streak ──────────────────────────────────────────────────
