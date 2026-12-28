@@ -6,12 +6,6 @@ export interface RegisterPayload {
   email: string;
   password: string;
   name: string;
-  gender: string;
-  height: number;
-  weight: number;
-  activity_level: string;
-  diet: string;
-  health_condition: string;
   doctor_code?: string;
   gdpr_consent: boolean;
 }
@@ -39,7 +33,9 @@ export async function verifyGoogleToken(id_token: string, gdpr_consent?: boolean
   return data as GoogleVerifyResponse;
 }
 
-// ── POST /auth/logout ──────────────────────────────────────────────────────
-export async function logoutPatient() {
-  await api.post("/auth/logout");
+// ── POST /auth/change-password ─────────────────────────────────────────────
+// Signs out every other phone; the new tokens keep this one signed in.
+export async function changePassword(current_password: string, new_password: string): Promise<TokenResponse> {
+  const { data } = await api.post("/auth/change-password", { current_password, new_password });
+  return data;
 }

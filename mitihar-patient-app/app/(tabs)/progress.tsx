@@ -18,12 +18,13 @@ import { DoctorHero } from "../../components/NextMealHero";
 import { WeekDays, WeightChart, shortDate } from "../../components/ProgressCharts";
 import { WeightWheel } from "../../components/WeightWheel";
 import { colors } from "../../constants/theme";
+import { WEIGHT } from "../../utils/body";
 import type { WeightEntry } from "../../types";
 
 // View forwards its ref, which react-native-copilot needs to measure the header.
 const CopilotView = walkthroughable(View);
 
-const MIN_KG = 20, MAX_KG = 300;
+const MIN_KG = WEIGHT.min, MAX_KG = WEIGHT.max;
 const oneDecimal = (kg: number) => Math.round(kg * 10) / 10;
 
 const isLapsed = (e: unknown) => (e as any)?.response?.status === 402;

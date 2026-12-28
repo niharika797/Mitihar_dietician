@@ -7,6 +7,11 @@
  *   - object  → custom error shapes
  */
 export function getApiError(err: unknown, fallback = "Something went wrong. Please try again."): string {
+  // The request never got an answer: axios would say "Network Error" or "timeout of 30000ms exceeded"
+  if ((err as any)?.isAxiosError && !(err as any).response) {
+    return "Can't reach the server. Check your internet connection and try again.";
+  }
+
   // Plain JS/TS Error thrown before the network call (e.g. toPayload() validation)
   if (err instanceof Error && !(err as any).response) {
     return err.message || fallback;

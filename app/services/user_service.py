@@ -70,6 +70,7 @@ async def create_patient(session: AsyncSession, *, data: dict) -> int:
 async def profile_response(session: AsyncSession, patient: Patient) -> PatientProfileResponse:
     """The profile the app shows, with the doctor's name: the public list leaves out inactive doctors."""
     profile = PatientProfileResponse.model_validate(patient)
+    profile.google_linked = patient.google_id is not None
     if patient.doctor_id:
         profile.doctor_name = await session.scalar(select(Doctor.name).where(Doctor.id == patient.doctor_id))
     return profile

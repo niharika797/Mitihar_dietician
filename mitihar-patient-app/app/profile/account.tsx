@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from "react";
 import { Alert, Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { ChevronRight, Eye, EyeOff } from "../../lib/icons";
 import { deleteMyAccount } from "../../services/profile";
+import { changePassword } from "../../services/auth";
+import { useGoogleSignIn } from "../../lib/useGoogleSignIn";
+import { passwordOk } from "../../utils/password";
 import { getApiError } from "../../lib/getApiError";
 import { useAuthStore } from "../../store/useAuthStore";
 import { useBiometricStore } from "../../store/useBiometricStore";
-import { AnimatedPressable, BottomSheet, Toggle, useToast } from "../../components/shared";
+import { AnimatedPressable, BottomSheet, Button, Toggle, useToast } from "../../components/shared";
 import { r } from "../../components/MealRow";
 import { BackHeader, t } from "../../components/TealTop";
 import { colors } from "../../constants/theme";
@@ -18,11 +21,80 @@ const DELETED = [
   "You can sign up again with the same email.",
 ];
 
+function PasswordBox({ label, value, onChange, isNew, error, disabled }: {
+  label: string; value: string; onChange: (v: string) => void; isNew?: boolean; error?: boolean; disabled?: boolean;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <View style={{ gap: 6 }}>
+      <Text style={r.title}>{label}</Text>
+      <View style={[s.box, error && { borderColor: colors.error }]}>
+        <TextInput
+          style={s.input}
+          value={value}
+          onChangeText={onChange}
+          secureTextEntry={!show}
+          keyboardType={show ? "visible-password" : "default"} // stops the keyboard learning it
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete={isNew ? "new-password" : "current-password"}
+          editable={!disabled}
+          accessibilityLabel={label}
+        />
+        <Pressable
+          style={s.eye}
+          onPress={() => setShow(v => !v)}
+          accessibilityRole="button"
+          accessibilityLabel={show ? "Hide password" : "Show password"}
+        >
+          {show ? <EyeOff size={20} color={colors.teal.muted} /> : <Eye size={20} color={colors.teal.muted} />}
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function PasswordSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { showToast } = useToast();
+  const setTokens = useAuthStore(st => st.setTokens);
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+
+  const change = useMutation({
+    mutationFn: async () => {
+      const tokens = await changePassword(current, next);
+      await setTokens(tokens.access_token, tokens.refresh_token);
+    },
+    onSuccess: () => { showToast("Password changed. Other phones are signed out.", "success"); close(); },
+  });
+  const close = () => {
+    Keyboard.dismiss();
+    setCurrent("");
+    setNext("");
+    change.reset();
+    onClose();
+  };
+
+  return (
+    <BottomSheet open={open} onClose={() => { if (!change.isPending) close(); }}>
+      <View style={{ gap: 14 }}>
+        <Text style={s.sheetTitle} accessibilityRole="header">Change your password</Text>
+        <PasswordBox label="Current password" value={current} onChange={v => { setCurrent(v); change.reset(); }} error={change.isError} disabled={change.isPending} />
+        <PasswordBox label="New password" value={next} onChange={setNext} isNew disabled={change.isPending} />
+        <Text style={r.sub}>At least 8 characters, with a letter and a number</Text>
+        {change.isError && <Text style={s.error} accessibilityLiveRegion="polite">{getApiError(change.error)}</Text>}
+        <Button label="Change password" loading={change.isPending} disabled={!current || !passwordOk(next)} onPress={() => change.mutate()} />
+      </View>
+    </BottomSheet>
+  );
+}
+
 export default function AccountScreen() {
   const router = useRouter();
-  const qc = useQueryClient();
   const { showToast } = useToast();
-  const logout = useAuthStore(st => st.logout);
+  const clearSession = useAuthStore(st => st.clearSession);
+  const { getIdToken } = useGoogleSignIn();
+  const [passwordSheet, setPasswordSheet] = useState(false);
   const profile = useAuthStore(st => st.profile);
   const { enabled, hardwareAvailable, enrolled, setEnabled, checkHardware } = useBiometricStore();
 
@@ -32,16 +104,20 @@ export default function AccountScreen() {
   // Step 1: an alert confirms intent. Step 2: this sheet asks for the password.
   const [sheet, setSheet] = useState(false);
   const [password, setPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
 
   const deleteMut = useMutation({
-    mutationFn: () => deleteMyAccount(password),
-    onSuccess: async () => {
-      // Clear all local state: tokens, biometric key, profile and cached health data
-      await logout();
-      qc.clear();
-      router.replace("/(auth)/login");
+    mutationFn: async (how: "password" | "google") => {
+      if (how === "password") {
+        await deleteMyAccount({ password });
+      } else {
+        const google_id_token = await getIdToken();
+        if (!google_id_token) return false; // closed Google's window
+        await deleteMyAccount({ google_id_token });
+      }
+      return true;
     },
+    // The account is gone, so there is nothing to tell the server. AuthGate then shows the login screen.
+    onSuccess: (deleted) => deleted ? clearSession() : undefined,
   });
 
   const closeSheet = () => {
@@ -59,7 +135,7 @@ export default function AccountScreen() {
       {
         text: "Continue",
         style: "destructive",
-        onPress: () => { setPassword(""); setShowPassword(false); deleteMut.reset(); setSheet(true); },
+        onPress: () => { setPassword(""); deleteMut.reset(); setSheet(true); },
       },
     ],
   );
@@ -105,13 +181,13 @@ export default function AccountScreen() {
             </View>
           )}
 
-          {/* The server has no password change, and its reset emails aren't sent yet. */}
-          <View style={r.row} accessible>
+          <Pressable style={r.row} onPress={() => setPasswordSheet(true)} android_ripple={{ color: colors.teal[200] }} accessibilityRole="button">
             <View style={{ flex: 1 }}>
-              <Text style={r.title}>Password</Text>
-              <Text style={r.sub}>It can't be changed in the app yet</Text>
+              <Text style={r.title}>Change password</Text>
+              {profile?.google_linked && <Text style={r.sub}>Not needed if you always sign in with Google</Text>}
             </View>
-          </View>
+            <ChevronRight size={18} color={colors.teal.muted} />
+          </Pressable>
         </View>
 
         <Text style={[t.section, { paddingTop: 40 }]} accessibilityRole="header">Delete account</Text>
@@ -121,6 +197,8 @@ export default function AccountScreen() {
         </AnimatedPressable>
       </ScrollView>
 
+      <PasswordSheet open={passwordSheet} onClose={() => setPasswordSheet(false)} />
+
       <BottomSheet open={sheet} onClose={closeSheet}>
         <View style={{ gap: 14 }}>
           <Text style={s.sheetTitle} accessibilityRole="header">Delete your account</Text>
@@ -128,29 +206,7 @@ export default function AccountScreen() {
             {DELETED.map(line => <Text key={line} style={r.sub}>{line}</Text>)}
           </View>
           <View style={{ gap: 6 }}>
-            <Text style={r.title}>Password</Text>
-            <View style={[s.box, deleteMut.isError && { borderColor: colors.error }]}>
-              <TextInput
-                style={s.input}
-                value={password}
-                onChangeText={v => { setPassword(v); deleteMut.reset(); }}
-                secureTextEntry={!showPassword}
-                keyboardType={showPassword ? "visible-password" : "default"} // stops the keyboard learning it
-                autoCapitalize="none"
-                autoCorrect={false}
-                autoComplete="current-password"
-                editable={!deleteMut.isPending}
-                accessibilityLabel="Password"
-              />
-              <Pressable
-                style={s.eye}
-                onPress={() => setShowPassword(v => !v)}
-                accessibilityRole="button"
-                accessibilityLabel={showPassword ? "Hide password" : "Show password"}
-              >
-                {showPassword ? <EyeOff size={20} color={colors.teal.muted} /> : <Eye size={20} color={colors.teal.muted} />}
-              </Pressable>
-            </View>
+            <PasswordBox label="Password" value={password} onChange={v => { setPassword(v); deleteMut.reset(); }} error={deleteMut.isError} disabled={deleteMut.isPending} />
             {deleteMut.isError && <Text style={s.error} accessibilityLiveRegion="polite">{getApiError(deleteMut.error)}</Text>}
           </View>
           <View style={{ flexDirection: "row", gap: 10 }}>
@@ -159,13 +215,16 @@ export default function AccountScreen() {
             </AnimatedPressable>
             <AnimatedPressable
               style={[s.button, { backgroundColor: colors.error }, !canDelete && { opacity: 0.5 }]}
-              onPress={() => deleteMut.mutate()}
+              onPress={() => deleteMut.mutate("password")}
               disabled={!canDelete}
               accessibilityRole="button"
             >
               <Text style={[r.title, { color: "#fff" }]}>{deleteMut.isPending ? "Deleting" : "Delete"}</Text>
             </AnimatedPressable>
           </View>
+          {profile?.google_linked && (
+            <Button label="No password? Confirm with Google and delete" variant="ghost" disabled={deleteMut.isPending} onPress={() => deleteMut.mutate("google")} />
+          )}
         </View>
       </BottomSheet>
     </View>

@@ -5,14 +5,6 @@ import { getRequestStatus, listDoctors, type PublicDoctor } from "../services/pr
 import { useAuthStore } from "../store/useAuthStore";
 import type { RequestStatusResponse } from "../types";
 
-/** What the server really sends; the shared type lists only `status`. */
-export type DoctorRequest = RequestStatusResponse & {
-  doctor_id?: number;
-  rejection_note?: string | null;
-  requested_at?: string;
-  responded_at?: string | null;
-};
-
 export const httpStatus = (e: unknown): number | undefined => (e as any)?.response?.status;
 
 export const longDate = (iso: string) =>
@@ -21,7 +13,7 @@ export const longDate = (iso: string) =>
 /** The latest request. With `poll`, checked every 30 seconds until the doctor accepts. */
 export function useDoctorRequest(poll = false) {
   const profile = useAuthStore(st => st.profile);
-  return useQuery<DoctorRequest>({
+  return useQuery<RequestStatusResponse>({
     queryKey: QUERY_KEYS.REQUEST_STATUS,
     queryFn: getRequestStatus,
     enabled: !!profile,

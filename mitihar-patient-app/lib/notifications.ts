@@ -16,6 +16,7 @@
 
 import Constants from "expo-constants";
 import { Platform } from "react-native";
+import type { Href, Router } from "expo-router";
 import * as Sentry from "@sentry/react-native";
 import api from "./axios";
 
@@ -121,7 +122,7 @@ type NotifType =
   | "renewal_approved"
   | "visit_flagged";
 
-const ROUTE_MAP: Record<NotifType, string> = {
+const ROUTE_MAP: Record<NotifType, Href> = {
   plan_ready:        "/(tabs)/meals",
   doctor_accepted:   "/doctor/connection-status",
   sub_expiring:      "/(tabs)/profile",
@@ -140,7 +141,7 @@ const ROUTE_MAP: Record<NotifType, string> = {
  * No-op in Expo Go.
  */
 export function setupNotificationListeners(
-  router: { push: (route: string) => void },
+  router: Pick<Router, "push">,
 ): () => void {
   if (!N) return () => {};
 

@@ -69,7 +69,7 @@ export default function ConnectionStatusScreen() {
   if (isActive) {
     hero = (
       <HeroMessage
-        title={doctor?.name ?? "You're connected"}
+        title={doctor?.name ?? profile?.doctor_name ?? "You're connected"}
         body={doctor ? `Your doctor${doctor.specialization ? `, ${doctor.specialization}` : ""}` : "Your doctor makes your meal plan."}
         action="See today's meals"
         onAction={() => router.replace("/(tabs)")}

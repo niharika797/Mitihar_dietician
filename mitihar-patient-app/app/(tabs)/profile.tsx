@@ -1,8 +1,8 @@
-import React, { useEffect } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import React, { useCallback, useEffect, useState } from "react";
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Image } from "expo-image";
 import { useRouter } from "expo-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation } from "@tanstack/react-query";
 import { CopilotStep, walkthroughable } from "react-native-copilot";
 import { Bell, ChevronRight, Info, LogOut, Shield } from "../../lib/icons";
 import { getApiError } from "../../lib/getApiError";
@@ -10,9 +10,7 @@ import { useAuthStore } from "../../store/useAuthStore";
 import { AnimatedPressable, Button, useToast } from "../../components/shared";
 import { r } from "../../components/MealRow";
 import { t } from "../../components/TealTop";
-import { logoutPatient } from "../../services/auth";
 import { getMyProfile, requestRenewal } from "../../services/profile";
-import { calcBMI, computeHealthStats } from "../../utils/calculations";
 import { colors } from "../../constants/theme";
 
 // View forwards its ref, which react-native-copilot needs to measure the header.
@@ -40,40 +38,34 @@ export default function ProfileScreen() {
   const router = useRouter();
   const { showToast } = useToast();
   const { profile, logout, setProfile } = useAuthStore();
-  const queryClient = useQueryClient();
 
   // Always refresh profile from server when the tab is opened so subscription
   // status, BMI, TDEE and token data are always current.
-  useEffect(() => {
-    getMyProfile()
-      .then(setProfile)
-      .catch(() => {});
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const refresh = useCallback(() => {
+    getMyProfile().then(p => { setProfile(p); setRefreshFailed(false); }).catch(() => setRefreshFailed(true));
   }, []);
+  useEffect(refresh, []);
 
-  // New accounts start with a height and weight of 0, meaning none yet.
-  const bmi = profile?.weight_kg && profile.height_cm ? calcBMI(profile.weight_kg, profile.height_cm) : null;
-  const stats = profile?.date_of_birth && profile.weight_kg && profile.height_cm
-    ? computeHealthStats({
-        weight_kg:      profile.weight_kg,
-        height_cm:      profile.height_cm,
-        date_of_birth:  profile.date_of_birth,
-        gender:         profile.gender,
-        activity_level: profile.activity_level,
-      })
-    : null;
+  const kcal = (n?: number) => n ? `${Math.round(n).toLocaleString("en-IN")} kcal` : "Not known";
+  const list = (items?: string[]) => items?.filter(i => !i.startsWith("None")).join(", ") || "None";
 
   const logoutMut = useMutation({
     mutationFn: async () => {
-      try { await logoutPatient(); } catch {}
-      await logout();
-      // Clear all cached query data so a different account logging in
-      // on the same device never sees the previous user's meals, progress
-      // or profile data, even briefly before the first fresh fetch.
-      queryClient.clear();
+      await logout(); // AuthGate then shows the login screen
       showToast("You're logged out", "success");
-      router.replace("/(auth)/login");
     },
   });
+  const askLogout = () => {
+    if (Platform.OS === "web") { // Alert does nothing there
+      if (window.confirm("Log out of Mitihar?")) logoutMut.mutate();
+      return;
+    }
+    Alert.alert("Log out of Mitihar?", undefined, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Log out", style: "destructive", onPress: () => logoutMut.mutate() },
+    ]);
+  };
 
   const token1Active = profile?.token_1_active ?? false;
   const renewalRequested = profile?.renewal_requested ?? false;
@@ -118,6 +110,13 @@ export default function ProfileScreen() {
         </AnimatedPressable>
       </View>
 
+      {refreshFailed && (
+        <Pressable style={r.row} onPress={refresh} accessibilityRole="button">
+          <Text style={[r.sub, { flex: 1 }]}>Couldn't refresh, so this may be out of date.</Text>
+          <Text style={r.action}>Try again</Text>
+        </Pressable>
+      )}
+
       <Text style={t.section} accessibilityRole="header">Your plan</Text>
       <View style={[r.row, s.plan]} accessible>
         <View style={{ flex: 1 }}>
@@ -151,8 +150,17 @@ export default function ProfileScreen() {
       <Text style={t.section} accessibilityRole="header">Your health</Text>
       <Fact title="Weight" value={profile?.weight_kg ? `${profile.weight_kg} kg` : "Not set"} />
       <Fact title="Goal weight" value={profile?.target_weight_kg ? `${profile.target_weight_kg} kg` : "Not set"} />
-      <Fact title="BMI" sub="Your weight compared with your height" value={bmi ? bmi.toFixed(1) : "Not known"} />
-      <Fact title="Energy you use in a day" sub="Also called TDEE" value={stats ? `${stats.tdee.toLocaleString("en-IN")} kcal` : "Not known"} />
+      <Fact title="BMI" sub="Your weight compared with your height" value={profile?.bmi ? profile.bmi.toFixed(1) : "Not known"} />
+      <Fact title="Energy you use in a day" sub="Also called TDEE" value={kcal(profile?.tdee)} />
+      <Fact title="Daily target" sub="What your meal plan aims for" value={kcal(profile?.daily_calorie_target)} />
+      <Pressable style={r.row} onPress={() => router.push("/profile/health")} android_ripple={{ color: colors.teal[200] }} accessibilityRole="button">
+        <View style={{ flex: 1 }}>
+          <Text style={r.title}>Allergies and conditions</Text>
+          <Text style={r.sub}>Allergies: {list(profile?.food_allergies)}</Text>
+          <Text style={r.sub}>Conditions: {list(profile?.medical_conditions)}</Text>
+        </View>
+        <ChevronRight size={18} color={colors.teal.muted} />
+      </Pressable>
 
       <Text style={t.section} accessibilityRole="header">Settings</Text>
       {MENU.map(({ icon: Icon, label, path }) => (
@@ -166,7 +174,7 @@ export default function ProfileScreen() {
       <Pressable
         style={s.logout}
         disabled={logoutMut.isPending}
-        onPress={() => logoutMut.mutate()}
+        onPress={askLogout}
         android_ripple={{ color: colors.errorBg }}
         accessibilityRole="button"
       >

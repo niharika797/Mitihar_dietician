@@ -1,7 +1,7 @@
 import "../global.css";
 import "../lib/androidBoldTextFix";
-import React, { useEffect, useRef, useState } from "react";
-import { LogBox, Text, View } from "react-native";
+import React, { useEffect, useState } from "react";
+import { LogBox, Pressable, Text, View } from "react-native";
 import { Stack, useRouter, useSegments } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Sentry from "@sentry/react-native";
@@ -32,7 +32,7 @@ import {
 } from "../lib/notifications";
 import { useBiometricStore } from "../store/useBiometricStore";
 import { StatusBar } from "expo-status-bar";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // Subpath imports: the package index would bundle all 18 Inter files.
 import { useFonts } from "@expo-google-fonts/inter/useFonts";
 import { Inter_400Regular } from "@expo-google-fonts/inter/400Regular";
@@ -42,17 +42,12 @@ import { Inter_700Bold } from "@expo-google-fonts/inter/700Bold";
 import { Inter_800ExtraBold } from "@expo-google-fonts/inter/800ExtraBold";
 import * as SplashScreen from "expo-splash-screen";
 import { colors } from "../constants/theme";
-import { RateLimitModal, ToastProvider } from "../components/shared";
+import { queryClient } from "../lib/queryClient";
+import { ErrorState, RateLimitModal, ToastProvider } from "../components/shared";
 import SplashAnimation from "../components/SplashAnimation";
 import BiometricGate from "../components/BiometricGate";
 
 SplashScreen.preventAutoHideAsync();
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: 1, staleTime: 1000 * 60 * 5 },
-  },
-});
 
 // ── Onboarding completion check ────────────────────────────────────────────
 // A profile is considered fully onboarded ONLY when disclaimer_accepted_at is
@@ -68,10 +63,10 @@ function isOnboardingComplete(profile: PatientProfile | null): boolean {
 }
 
 const TEAL_SCREENS = [
-  "(tabs)", "(tabs)/meals", "(tabs)/progress", "(tabs)/profile", "meals/combo-detail",
+  "(tabs)", "(tabs)/meals", "(tabs)/progress", "(tabs)/profile", "meals/combo-detail", "meals/plan-history",
   "home/pantry", "home/shopping-list", "home/notifications",
   "doctor/connection-status", "doctor/find-doctor", "doctor/activate",
-  "profile/edit-profile", "profile/notifications", "profile/account", "profile/about",
+  "profile/edit-profile", "profile/health", "profile/notifications", "profile/account", "profile/about",
 ];
 
 // The teal top of these screens runs up behind the phone's status bar; every
@@ -95,10 +90,9 @@ function StatusStrip({ height }: { height: number }) {
 // where both AuthGate and the auth screens fought over router.replace.
 //
 // Routing matrix:
-//   unauthenticated + not in (auth)/(onboarding)  → /(auth)/login
-//   authenticated   + in (auth)                   →
-//       profile complete   → /(tabs)
-//       profile incomplete → /(onboarding)/personal-info
+//   unauthenticated + not in (auth)               → /(auth)/login
+//   authenticated   + profile incomplete          → /(onboarding)/personal-info (unless already there)
+//   authenticated   + in (auth)                   → /(tabs)
 //   all other cases                               → no-op (stay put)
 function AuthGate({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading, profile } = useAuthStore();
@@ -111,41 +105,33 @@ function AuthGate({ children }: { children: React.ReactNode }) {
     const inAuth       = segments[0] === "(auth)";
     const inOnboarding = segments[0] === "(onboarding)";
 
-    if (!isAuthenticated && !inAuth && !inOnboarding) {
-      // Not logged in and not already heading to auth — send to login
-      router.replace("/(auth)/login");
-      return;
-    }
-
-    if (isAuthenticated && inAuth) {
-      // Just authenticated (login or register) — decide destination based on profile
-      if (isOnboardingComplete(profile)) {
-        router.replace("/(tabs)");
-      } else {
-        router.replace("/(onboarding)/personal-info");
-      }
+    if (!isAuthenticated) {
+      if (!inAuth) router.replace("/(auth)/login");
+    } else if (!isOnboardingComplete(profile)) {
+      // Also when the app reopens in the middle of sign-up
+      if (!inOnboarding) router.replace("/(onboarding)/personal-info");
+    } else if (inAuth) {
+      router.replace("/(tabs)");
     }
   }, [isAuthenticated, isLoading, profile, segments]);
 
   // FCM setup — fire-and-forget after any successful auth, cleaned up on logout
-  const fcmCleanupRef = useRef<(() => void) | undefined>(undefined);
   useEffect(() => {
-    if (!isAuthenticated) {
-      fcmCleanupRef.current?.();
-      fcmCleanupRef.current = undefined;
-      return;
-    }
+    if (!isAuthenticated) return;
+    let cleanup: (() => void) | undefined;
+    let stopped = false; // signed out, or the lock screen replaced this one
     (async () => {
       try {
         const granted = await requestPermissions();
         if (!granted) return;
         const token = await getFCMToken();
         if (token) await sendTokenToBackend(token);
-        fcmCleanupRef.current = setupNotificationListeners(router);
+        if (!stopped) cleanup = setupNotificationListeners(router);
       } catch (e) {
         console.warn('FCM setup failed silently', e);
       }
     })();
+    return () => { stopped = true; cleanup?.(); };
   }, [isAuthenticated]);
 
   return <>{children}</>;
@@ -154,6 +140,7 @@ function AuthGate({ children }: { children: React.ReactNode }) {
 function RootLayout() {
   const bootstrap     = useAuthStore(s => s.bootstrap);
   const isLoading     = useAuthStore(s => s.isLoading);
+  const startupFailed = useAuthStore(s => s.startupFailed);
   const checkHardware = useBiometricStore(s => s.checkHardware);
 
   const [fontsLoaded] = useFonts({
@@ -187,17 +174,26 @@ function RootLayout() {
     return <View style={{ flex: 1, backgroundColor: "#fff" }}><StatusBar style="dark" /><SplashAnimation onFinish={() => setSplashDone(true)} /></View>;
   }
 
+  if (startupFailed) {
+    return (
+      <View style={{ flex: 1, justifyContent: "center", backgroundColor: "#fff", paddingTop: insets.top, paddingBottom: insets.bottom }}>
+        <StatusBar style="dark" />
+        <ErrorState message="Can't reach Mitihar. Check your internet connection." onRetry={bootstrap} />
+        <Pressable
+          onPress={() => useAuthStore.getState().logout()}
+          style={{ minHeight: 48, alignItems: "center", justifyContent: "center" }}
+          accessibilityRole="button"
+        >
+          <Text style={{ fontSize: 15, fontFamily: "Inter_600SemiBold", color: colors.teal[700] }}>Log out</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
   const SLIDE = {
     headerShown: false,
     animation: "slide_from_right",
     gestureEnabled: true,
-  } as const;
-
-  const MODAL = {
-    headerShown: false,
-    animation: "slide_from_bottom",
-    gestureEnabled: true,
-    presentation: "modal",
   } as const;
 
   return (
@@ -231,16 +227,9 @@ function RootLayout() {
               <Stack.Screen name="home/notifications" options={SLIDE} />
               <Stack.Screen name="home/pantry"        options={SLIDE} />
               <Stack.Screen name="home/shopping-list" options={SLIDE} />
-              <Stack.Screen name="meals/meal-detail"    options={SLIDE} />
-              <Stack.Screen name="meals/week-view"      options={SLIDE} />
               <Stack.Screen name="meals/plan-history"   options={SLIDE} />
-              <Stack.Screen name="meals/plan-empty"     options={SLIDE} />
-              <Stack.Screen name="log/log-meal"      options={MODAL} />
-              <Stack.Screen name="log/log-from-plan" options={MODAL} />
-              <Stack.Screen name="log/edit-log"      options={MODAL} />
-              <Stack.Screen name="progress/weight-log" options={SLIDE} />
-              <Stack.Screen name="progress/charts"     options={SLIDE} />
               <Stack.Screen name="profile/edit-profile"   options={SLIDE} />
+              <Stack.Screen name="profile/health"         options={SLIDE} />
               <Stack.Screen name="profile/notifications"  options={SLIDE} />
               <Stack.Screen name="profile/account"        options={SLIDE} />
               <Stack.Screen name="profile/about"          options={SLIDE} />

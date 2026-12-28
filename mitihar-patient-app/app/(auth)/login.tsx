@@ -16,23 +16,9 @@ import { useGoogleSignIn } from "../../lib/useGoogleSignIn";
 import { getApiError } from "../../lib/getApiError";
 
 // ── Mitihar leaf logo (SVG-via-react-native-svg) ──────────────────────────
-import Svg, { Ellipse, Path } from "react-native-svg";
-function MitiharLogo() {
-  return (
-    <View style={s.logoWrap}>
-      <Svg width={48} height={48} viewBox="0 0 48 48">
-        <Ellipse cx={24} cy={30} rx={14} ry={10} fill="#DCFCE7" />
-        <Path d="M24 8 C 24 8, 12 18, 12 28 C 12 36 18 40 24 40 C 30 40 36 36 36 28 C 36 18 24 8 24 8Z" fill="#1E7C45" opacity={0.9} />
-        <Path d="M24 8 C 24 8, 24 22, 24 38" stroke="#34B164" strokeWidth={1.5} strokeDasharray="2 3" />
-        <Path d="M24 20 C 24 20, 18 16, 16 12" stroke="#34B164" strokeWidth={1.5} />
-        <Path d="M24 26 C 24 26, 30 22, 32 18" stroke="#34B164" strokeWidth={1.5} />
-      </Svg>
-    </View>
-  );
-}
-
-// ── Google G SVG ──────────────────────────────────────────────────────────
-import { G, Path as SvgPath } from "react-native-svg";
+import Svg, { Path as SvgPath } from "react-native-svg";
+import { Logo } from "../../components/Logo";
+import { colors } from "../../constants/theme";
 function GoogleIcon() {
   return (
     <Svg width={20} height={20} viewBox="0 0 24 24">
@@ -59,8 +45,8 @@ export default function LoginScreen() {
     setGooglePending(true);
     try {
       const result = await signInWithGoogle();
-      if (!result.ok && !result.cancelled) {
-        showToast(result.error, "error");
+      if (result.ok && result.passwordRemoved) {
+        showToast("You sign in with Google from now on. The old password no longer works.", "info");
       }
       // cancelled: user closed the consent screen — no toast, matches a
       // no-op back-navigation on the email/password form.
@@ -88,7 +74,7 @@ export default function LoginScreen() {
     },
     onError: (err: any) => {
       if (err?.response?.status === 429) return; // the "take a break" pop-up already explains it
-      showToast("Invalid email or password", "error");
+      showToast(err?.response?.status === 401 ? "Invalid email or password" : getApiError(err), "error");
     },
   });
 
@@ -103,7 +89,7 @@ export default function LoginScreen() {
     >
       {/* Logo block */}
       <View style={s.logoBlock}>
-        <MitiharLogo />
+        <Logo />
         <Text style={s.appName}>Mitihar</Text>
         <Text style={s.tagline}>Your personal diet companion</Text>
       </View>
@@ -118,6 +104,8 @@ export default function LoginScreen() {
             placeholder="you@example.com"
             value={email}
             onChangeText={setEmail}
+            accessibilityLabel="Email"
+            autoComplete="email"
             keyboardType="email-address"
             autoCapitalize="none"
             autoCorrect={false}
@@ -133,18 +121,20 @@ export default function LoginScreen() {
               placeholder="••••••••"
               value={password}
               onChangeText={setPassword}
+              accessibilityLabel="Password"
+              autoComplete="current-password"
               secureTextEntry={!showPw}
               autoCapitalize="none"
               returnKeyType="go"
               onSubmitEditing={() => { if (canSubmit && !loginMut.isPending) loginMut.mutate(); }}
             />
-            <Pressable onPress={() => setShowPw(v => !v)} style={s.eyeBtn} hitSlop={8}>
+            <Pressable onPress={() => setShowPw(v => !v)} style={s.eyeBtn} hitSlop={8} accessibilityRole="button" accessibilityLabel={showPw ? "Hide password" : "Show password"}>
               {showPw
-                ? <EyeOff size={18} color="#6B7280" />
-                : <Eye    size={18} color="#6B7280" />}
+                ? <EyeOff size={18} color={colors.teal.muted} />
+                : <Eye    size={18} color={colors.teal.muted} />}
             </Pressable>
           </View>
-          <Pressable style={s.forgotWrap} onPress={() => showToast("Password reset coming soon", "info")}>
+          <Pressable style={s.forgotWrap} accessibilityRole="button" onPress={() => showToast("Password reset coming soon", "info")}>
             <Text style={s.forgot}>Forgot password?</Text>
           </Pressable>
         </View>
@@ -152,6 +142,7 @@ export default function LoginScreen() {
         {/* Sign in */}
         <Pressable
           style={[s.primaryBtn, (!canSubmit || loginMut.isPending) && s.primaryBtnDisabled]}
+          accessibilityRole="button"
           onPress={() => loginMut.mutate()}
           disabled={!canSubmit || loginMut.isPending}
         >
@@ -170,11 +161,12 @@ export default function LoginScreen() {
         {/* Google */}
         <Pressable
           style={[s.googleBtn, googlePending && s.primaryBtnDisabled]}
+          accessibilityRole="button"
           onPress={handleGoogleSignIn}
           disabled={googlePending}
         >
           {googlePending
-            ? <ActivityIndicator color="#111827" />
+            ? <ActivityIndicator color={colors.teal[900]} />
             : <>
                 <GoogleIcon />
                 <Text style={s.googleText}>Continue with Google</Text>
@@ -184,7 +176,7 @@ export default function LoginScreen() {
         {/* Register link */}
         <View style={s.footer}>
           <Text style={s.footerText}>Don't have an account? </Text>
-          <Pressable onPress={() => router.push("/(auth)/register")}>
+          <Pressable onPress={() => router.push("/(auth)/register")} accessibilityRole="link">
             <Text style={s.link}>Register</Text>
           </Pressable>
         </View>
@@ -197,26 +189,25 @@ const s = StyleSheet.create({
   root:              { flex: 1, backgroundColor: "#fff" },
   scroll:            { padding: 24, paddingTop: 24, flexGrow: 1 },
   logoBlock:         { alignItems: "center", marginBottom: 36 },
-  logoWrap:          { width: 80, height: 80, borderRadius: 20, backgroundColor: "#F0FDF4", alignItems: "center", justifyContent: "center", marginBottom: 12 },
-  appName:           { fontSize: 24, fontWeight: "700", color: "#1E7C45" },
-  tagline:           { fontSize: 14, color: "#6B7280", marginTop: 2 },
+  appName:           { fontSize: 24, fontFamily: "Inter_600SemiBold", color: colors.teal[700] },
+  tagline:           { fontSize: 14, fontFamily: "Inter_400Regular", color: colors.teal.muted, marginTop: 2 },
   form:              { gap: 16 },
   field:             { gap: 6 },
-  label:             { fontSize: 14, fontWeight: "500", color: "#374151" },
-  input:             { height: 52, borderRadius: 12, borderWidth: 1.5, borderColor: "#E5E7EB", paddingHorizontal: 16, fontSize: 14, color: "#111827", backgroundColor: "#fff" },
+  label:             { fontSize: 14, fontFamily: "Inter_500Medium", color: colors.teal[900] },
+  input:             { height: 52, borderRadius: 14, borderWidth: 1.5, borderColor: colors.teal[300], paddingHorizontal: 16, fontSize: 14, fontFamily: "Inter_400Regular", color: colors.teal[900], backgroundColor: "#fff" },
   pwRow:             { flexDirection: "row", alignItems: "center", gap: 0 },
   eyeBtn:            { position: "absolute", right: 14 },
   forgotWrap:        { alignItems: "flex-end", marginTop: 4 },
-  forgot:            { fontSize: 12, color: "#1E7C45", fontWeight: "500" },
-  primaryBtn:        { height: 52, borderRadius: 26, backgroundColor: "#1E7C45", alignItems: "center", justifyContent: "center", marginTop: 4 },
-  primaryBtnDisabled:{ backgroundColor: "#6B7280" },
-  primaryBtnText:    { fontSize: 16, fontWeight: "600", color: "#fff" },
+  forgot:            { fontSize: 12, color: colors.teal[700], fontFamily: "Inter_500Medium" },
+  primaryBtn:        { height: 52, borderRadius: 14, backgroundColor: colors.teal[700], alignItems: "center", justifyContent: "center", marginTop: 4 },
+  primaryBtnDisabled:{ backgroundColor: colors.teal.muted },
+  primaryBtnText:    { fontSize: 16, fontFamily: "Inter_600SemiBold", color: "#fff" },
   divider:           { flexDirection: "row", alignItems: "center", gap: 12 },
-  line:              { flex: 1, height: 1, backgroundColor: "#E5E7EB" },
-  dividerText:       { fontSize: 12, color: "#6B7280" },
-  googleBtn:         { height: 52, borderRadius: 26, borderWidth: 1.5, borderColor: "#E5E7EB", backgroundColor: "#fff", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10 },
-  googleText:        { fontSize: 15, fontWeight: "500", color: "#111827" },
+  line:              { flex: 1, height: 1, backgroundColor: colors.teal[300] },
+  dividerText:       { fontSize: 12, fontFamily: "Inter_400Regular", color: colors.teal.muted },
+  googleBtn:         { height: 52, borderRadius: 14, borderWidth: 1.5, borderColor: colors.teal[300], backgroundColor: "#fff", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 10 },
+  googleText:        { fontSize: 15, fontFamily: "Inter_500Medium", color: colors.teal[900] },
   footer:            { flexDirection: "row", justifyContent: "center", marginTop: 8 },
-  footerText:        { fontSize: 14, color: "#6B7280" },
-  link:              { fontSize: 14, color: "#1E7C45", fontWeight: "500" },
+  footerText:        { fontSize: 14, fontFamily: "Inter_400Regular", color: colors.teal.muted },
+  link:              { fontSize: 14, color: colors.teal[700], fontFamily: "Inter_500Medium" },
 });

@@ -22,7 +22,7 @@ class StepsLogCreate(BaseModel):
     steps: int = Field(..., ge=0, le=100_000)
 
 class WeightLogCreate(BaseModel):
-    weight: float = Field(..., gt=0, le=500)
+    weight: float = Field(..., ge=25, le=300)  # as in the profile
 
 class ActivityLogCreate(BaseModel):
     steps: int = Field(..., ge=0, le=100_000)

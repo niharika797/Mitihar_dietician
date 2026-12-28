@@ -19,9 +19,8 @@ function makeNonce(): string {
 }
 
 export type GoogleSignInResult =
-  | { ok: true }
-  | { ok: false; cancelled: true }
-  | { ok: false; cancelled: false; error: string };
+  | { ok: true; passwordRemoved: boolean }
+  | { ok: false; cancelled: true };
 
 export function useGoogleSignIn() {
   const loginSuccess = useAuthStore(s => s.loginSuccess);
@@ -29,7 +28,7 @@ export function useGoogleSignIn() {
   // Must stay stable: useAuthRequest rebuilds the request and re-renders whenever extraParams change.
   const [nonce] = useState(makeNonce);
 
-  const [request, , promptAsync] = AuthSession.useAuthRequest(
+  const [, , promptAsync] = AuthSession.useAuthRequest(
     {
       clientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID ?? "",
       redirectUri,
@@ -40,26 +39,25 @@ export function useGoogleSignIn() {
     googleDiscovery,
   );
 
+  /** Asks Google who this is. Throws if that fails; null if the patient closed the window. */
+  const getIdToken = useCallback(async (): Promise<string | null> => {
+    if (!process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID) throw new Error("Google sign-in is not configured");
+    const result = await promptAsync();
+    if (result.type === "cancel" || result.type === "dismiss") return null;
+    if (result.type !== "success" || !result.params.id_token) throw new Error("Google sign-in failed");
+    return result.params.id_token;
+  }, [promptAsync]);
+
   // Optional: only matters for first-time signup (backend ignores it for existing
   // accounts — see GoogleTokenRequest.gdpr_consent in auth.py). Defaults to false so
   // callers with no consent UI (e.g. the login screen) can omit it safely; a screen
   // with a real checkbox (register.tsx) still passes the actual state explicitly.
   const signInWithGoogle = useCallback(async (gdprConsent: boolean = false): Promise<GoogleSignInResult> => {
-    if (!process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID) {
-      return { ok: false, cancelled: false, error: "Google sign-in is not configured" };
-    }
-
-    const result = await promptAsync();
-
-    if (result.type === "cancel" || result.type === "dismiss") {
-      return { ok: false, cancelled: true };
-    }
-    if (result.type !== "success" || !result.params.id_token) {
-      return { ok: false, cancelled: false, error: "Google sign-in failed" };
-    }
+    const idToken = await getIdToken();
+    if (!idToken) return { ok: false, cancelled: true };
 
     // Only matters for first-time signup — the backend ignores it for existing accounts.
-    const verify = await verifyGoogleToken(result.params.id_token, gdprConsent);
+    const verify = await verifyGoogleToken(idToken, gdprConsent);
 
     if (verify.is_new_user) {
       // Mirrors register.tsx: no profile yet, AuthGate routes to onboarding.
@@ -72,8 +70,8 @@ export function useGoogleSignIn() {
       loginSuccess(verify.access_token, verify.refresh_token, profile);
     }
 
-    return { ok: true };
-  }, [promptAsync, loginSuccess, setTokens]);
+    return { ok: true, passwordRemoved: verify.password_removed };
+  }, [getIdToken, loginSuccess, setTokens]);
 
-  return { signInWithGoogle, requestReady: !!request };
+  return { signInWithGoogle, getIdToken };
 }

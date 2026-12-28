@@ -11,6 +11,8 @@ export interface GoogleVerifyResponse {
   access_token: string;
   refresh_token: string;
   is_new_user: boolean;
+  /** The account existed with an unproved email, so its old password no longer works. */
+  password_removed: boolean;
 }
 
 // ── Patient / Profile ─────────────────────────────────────────────────────
@@ -26,7 +28,7 @@ export interface PatientProfile {
   id: number;
   email: string;
   name: string;
-  phone?: string;
+  phone?: string | null;
   date_of_birth?: string;
   gender: Gender;
   height_cm: number;
@@ -38,7 +40,8 @@ export interface PatientProfile {
   bmi?: number;
   bmr?: number;
   tdee?: number;
-  target_weight_kg?: number;
+  daily_calorie_target?: number;
+  target_weight_kg?: number | null;
   health_goals: string[];
   medical_conditions: string[];
   food_allergies: string[];
@@ -52,6 +55,8 @@ export interface PatientProfile {
   alcohol: boolean;
   user_type: UserType;
   doctor_id?: number;
+  doctor_name?: string | null;
+  google_linked?: boolean;
   subscription_status: SubscriptionStatus;
   subscription_end_date?: string;
   disclaimer_accepted_at?: string;
@@ -298,6 +303,11 @@ export type RequestStatus = "pending" | "accepted" | "rejected" | "none";
 
 export interface RequestStatusResponse {
   status: RequestStatus;
+  // Absent when status is "none"
+  doctor_id?: number;
+  rejection_note?: string | null;
+  requested_at?: string;
+  responded_at?: string | null;
 }
 
 // Audit W-4: aligned to actual ActivationResponse schema from the backend:
@@ -381,11 +391,3 @@ export interface WeekResponseV2 {
   days: DayMealsV2[];
 }
 
-// ── Computed health stats (derived from PatientProfile) ───────────────────
-export interface HealthStats {
-  bmi: number;
-  bmiCategory: "Underweight" | "Normal" | "Overweight" | "Obese";
-  bmr: number;
-  tdee: number;
-  dailyTarget: number;
-}

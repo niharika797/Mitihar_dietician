@@ -8,7 +8,7 @@ export async function getMyProfile(): Promise<PatientProfile> {
 }
 
 // ── PUT /users/me ──────────────────────────────────────────────────────────
-export async function updateProfile(payload: Partial<PatientProfile>): Promise<PatientProfile> {
+export async function updateProfile(payload: Partial<PatientProfile> & { height?: number }): Promise<PatientProfile> {
   const { data } = await api.put("/users/me", payload);
   return data;
 }
@@ -157,7 +157,7 @@ export async function respondToPendingVisit(
 // ── DELETE /users/me ───────────────────────────────────────────────────────
 // Patient self-delete with password confirmation.
 // Backend anonymises PII and hard-deletes all associated logs.
-// Throws on wrong password (401) or Google account (400).
-export async function deleteMyAccount(password: string): Promise<void> {
-  await api.delete("/users/me", { data: { password } });
+// Accounts linked to Google can confirm with Google instead. Throws 401 if the proof is wrong.
+export async function deleteMyAccount(proof: { password: string } | { google_id_token: string }): Promise<void> {
+  await api.delete("/users/me", { data: proof });
 }

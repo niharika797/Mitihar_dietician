@@ -51,9 +51,9 @@ export default function NotificationsScreen() {
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 32 }}>
         <View style={t.top}>
           <Text style={t.title} accessibilityRole="header">Notifications</Text>
-          {/* Nothing on the server reads these preferences yet. Remove this text when it does. */}
+          {/* shortcut: the server only uses plan_updates; remove this text when it sends the reminders. */}
           <Text style={t.sub}>
-            Your choices are saved, but the app doesn't use them yet. For now you only get messages about your plan, your doctor and your subscription.
+            Only "Plan updates" does something for now. Reminders and reports aren't sent yet, but your choices are saved for when they are.
           </Text>
         </View>
 

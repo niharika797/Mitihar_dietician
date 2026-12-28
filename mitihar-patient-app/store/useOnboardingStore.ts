@@ -2,17 +2,18 @@ import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
 import { storage } from "../lib/storage";
 import type { OnboardingWizardState, OnboardingPayload, Gender, ActivityLevel, DietType, Region, PacePreference } from "../types";
+import { birthDateError, HEIGHT, inRange, isoDate, toNumber, WEIGHT } from "../utils/body";
 
 const DEFAULT_STATE: OnboardingWizardState = {
   dob_day: "", dob_month: "", dob_year: "",
   gender: "",
   height_cm: "", weight_kg: "", target_weight_kg: "",
   activity_level: "lightly_active",
-  health_goals: ["weight_loss"],
+  health_goals: [],
   goal_pace: "moderate",
   medical_conditions: [],
-  food_allergies: ["None"],
-  diet_type: "Vegetarian",
+  food_allergies: [],
+  diet_type: "", // the patient has to choose: it decides which foods are allowed
   region: "North",
   meals_per_day: "3",
   fasting_days: [],
@@ -59,24 +60,23 @@ export const useOnboardingStore = create<OnboardingStore>()(
 
       toPayload: (): OnboardingPayload => {
         const d = get().data;
-        const dob = `${d.dob_year}-${d.dob_month.padStart(2, "0")}-${d.dob_day.padStart(2, "0")}`;
-        const parsedHeight = parseFloat(d.height_cm);
-        const parsedWeight = parseFloat(d.weight_kg);
-        const parsedTarget = parseFloat(d.target_weight_kg);
-
-        if (!isFinite(parsedHeight) || parsedHeight <= 0) throw new Error("Invalid height value");
-        if (!isFinite(parsedWeight) || parsedWeight <= 0) throw new Error("Invalid weight value");
+        const problem = birthDateError(d.dob_day, d.dob_month, d.dob_year);
+        if (problem) throw new Error(`${problem}. Go back to step 1.`);
+        if (!inRange(d.height_cm, HEIGHT)) throw new Error("Check your height in step 1.");
+        if (!inRange(d.weight_kg, WEIGHT)) throw new Error("Check your weight in step 1.");
+        if (!d.diet_type) throw new Error("Choose your diet in step 6.");
+        if (!d.food_allergies.length) throw new Error("Choose your allergies in step 5.");
 
         return {
-          date_of_birth:         dob,
+          date_of_birth:         isoDate(d.dob_day, d.dob_month, d.dob_year),
           gender:                d.gender as Gender,
-          height_cm:             parsedHeight,
-          weight_kg:             parsedWeight,
+          height_cm:             toNumber(d.height_cm),
+          weight_kg:             toNumber(d.weight_kg),
           activity_level:        ACTIVITY_MAP[d.activity_level] ?? "LA",
           diet_type:             d.diet_type as DietType,
           region:                d.region as Region,
           health_condition:      d.health_condition,
-          target_weight_kg:      isFinite(parsedTarget) ? parsedTarget : undefined,
+          target_weight_kg:      d.target_weight_kg.trim() ? toNumber(d.target_weight_kg) : undefined,
           health_goals:          d.health_goals,
           medical_conditions:    d.medical_conditions,
           food_allergies:        d.food_allergies,

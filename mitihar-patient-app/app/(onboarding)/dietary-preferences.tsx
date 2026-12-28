@@ -4,6 +4,7 @@ import { useRouter } from "expo-router";
 import { Check } from "../../lib/icons";
 import { OnboardingShell } from "../../components/shared";
 import { useOnboardingStore } from "../../store/useOnboardingStore";
+import { colors } from "../../constants/theme";
 
 const DIET_TYPES = [
   { key: "Vegetarian",     emoji: "🥗", label: "Vegetarian only" },
@@ -22,7 +23,7 @@ export default function DietaryPreferencesScreen() {
   const router = useRouter();
   const { data, update } = useOnboardingStore();
 
-  const [dietType,           setDietType]           = useState(data.diet_type || "Vegetarian");
+  const [dietType,           setDietType]           = useState(data.diet_type);
   const [nonvegMealsPerWeek, setNonvegMealsPerWeek] = useState(data.nonveg_meals_per_week || 0);
   const [region,             setRegion]             = useState(data.region    || "North");
   const [fastingDays,  setFastingDays]  = useState<string[]>(data.fasting_days ?? []);
@@ -41,7 +42,7 @@ export default function DietaryPreferencesScreen() {
   };
 
   return (
-    <OnboardingShell step={6} totalSteps={7} title="Dietary Preferences" onContinue={handleContinue} onSkip={() => router.push("/(onboarding)/disclaimer")}>
+    <OnboardingShell step={6} totalSteps={7} title="Dietary Preferences" onContinue={handleContinue} continueDisabled={!dietType || (dietType === "Non-Vegetarian" && !nonvegMealsPerWeek)}>
       <View style={s.form}>
         {/* Diet type */}
         <View>
@@ -60,7 +61,7 @@ export default function DietaryPreferencesScreen() {
                 >
                   <Text style={s.dietEmoji}>{dt.emoji}</Text>
                   <Text style={s.dietLabel}>{dt.label}</Text>
-                  {sel && <Check size={18} color="#1E7C45" style={{ marginLeft: "auto" }} />}
+                  {sel && <Check size={18} color={colors.teal[700]} style={{ marginLeft: "auto" }} />}
                 </Pressable>
               );
             })}
@@ -130,30 +131,30 @@ export default function DietaryPreferencesScreen() {
 
 const s = StyleSheet.create({
   form:          { gap: 22 },
-  sectionLabel:  { fontSize: 14, fontWeight: "500", color: "#374151", marginBottom: 10 },
-  optional:      { fontWeight: "400", color: "#9CA3AF" },
+  sectionLabel:  { fontSize: 14, fontFamily: "Inter_500Medium", color: colors.teal[900], marginBottom: 10 },
+  optional:      { fontFamily: "Inter_400Regular", color: colors.teal.muted },
   dietList:      { gap: 8 },
-  dietCard:      { flexDirection: "row", alignItems: "center", gap: 12, padding: 12, borderRadius: 12, borderWidth: 1.5, borderColor: "#E5E7EB", backgroundColor: "#fff" },
-  dietCardSel:   { borderColor: "#23924F", backgroundColor: "#F0FDF4" },
+  dietCard:      { flexDirection: "row", alignItems: "center", gap: 12, padding: 12, borderRadius: 14, borderWidth: 1.5, borderColor: colors.teal[300], backgroundColor: "#fff" },
+  dietCardSel:   { borderColor: colors.teal[700], backgroundColor: colors.teal[100] },
   dietEmoji:     { fontSize: 20 },
-  dietLabel:     { fontSize: 15, fontWeight: "500", color: "#111827" },
+  dietLabel:     { fontSize: 15, fontFamily: "Inter_500Medium", color: colors.teal[900] },
   regionGrid:    { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  regionBtn:     { flexBasis: "47%", height: 52, borderRadius: 12, borderWidth: 1.5, borderColor: "#E5E7EB", backgroundColor: "#fff", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
-  regionBtnSel:  { borderColor: "#23924F", backgroundColor: "#F0FDF4" },
+  regionBtn:     { flexBasis: "47%", height: 52, borderRadius: 14, borderWidth: 1.5, borderColor: colors.teal[300], backgroundColor: "#fff", flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
+  regionBtnSel:  { borderColor: colors.teal[700], backgroundColor: colors.teal[100] },
   regionEmoji:   { fontSize: 18 },
-  regionText:    { fontSize: 13, fontWeight: "500", color: "#111827" },
-  regionTextSel: { color: "#1E7C45" },
+  regionText:    { fontSize: 13, fontFamily: "Inter_500Medium", color: colors.teal[900] },
+  regionTextSel: { color: colors.teal[700] },
   daysRow:       { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  dayBtn:        { width: 44, height: 44, borderRadius: 22, borderWidth: 1.5, borderColor: "#E5E7EB", backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
-  dayBtnSel:     { borderColor: "#1E7C45", backgroundColor: "#1E7C45" },
-  dayText:       { fontSize: 13, fontWeight: "500", color: "#374151" },
+  dayBtn:        { width: 44, height: 44, borderRadius: 22, borderWidth: 1.5, borderColor: colors.teal[300], backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
+  dayBtnSel:     { borderColor: colors.teal[700], backgroundColor: colors.teal[700] },
+  dayText:       { fontSize: 13, fontFamily: "Inter_500Medium", color: colors.teal[900] },
   dayTextSel:    { color: "#fff" },
-  noneDay:       { height: 44, paddingHorizontal: 14, borderRadius: 22, borderWidth: 1.5, borderColor: "#E5E7EB", backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
-  noneDaySel:    { backgroundColor: "#F3F4F6" },
-  noneDayText:   { fontSize: 13, fontWeight: "500", color: "#374151" },
+  noneDay:       { height: 44, paddingHorizontal: 14, borderRadius: 22, borderWidth: 1.5, borderColor: colors.teal[300], backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
+  noneDaySel:    { backgroundColor: colors.teal[100] },
+  noneDayText:   { fontSize: 13, fontFamily: "Inter_500Medium", color: colors.teal[900] },
   numRow:        { flexDirection: "row", gap: 8 },
-  numBtn:        { flex: 1, height: 44, borderRadius: 10, borderWidth: 1.5, borderColor: "#E5E7EB", backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
-  numBtnSel:     { borderColor: "#1E7C45", backgroundColor: "#F0FDF4" },
-  numBtnText:    { fontSize: 14, fontWeight: "600", color: "#374151" },
-  numBtnTextSel: { color: "#1E7C45" },
+  numBtn:        { flex: 1, height: 44, borderRadius: 10, borderWidth: 1.5, borderColor: colors.teal[300], backgroundColor: "#fff", alignItems: "center", justifyContent: "center" },
+  numBtnSel:     { borderColor: colors.teal[700], backgroundColor: colors.teal[100] },
+  numBtnText:    { fontSize: 14, fontFamily: "Inter_600SemiBold", color: colors.teal[900] },
+  numBtnTextSel: { color: colors.teal[700] },
 });

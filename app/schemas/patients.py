@@ -84,6 +84,7 @@ class PatientProfileResponse(BaseModel):
     subscription_status: str
     doctor_id: Optional[int]
     doctor_name: Optional[str] = None
+    google_linked: bool = False  # signs in with Google, so may not know a password
     date_of_birth: Optional[date]
     health_goals: list
     medical_conditions: list

@@ -153,7 +153,7 @@ export function MealOptions({ meal, date, combos, choice, dark, onDone }: MealOp
         onPress={() => {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
           if (isCurrent) keep();
-          else confirm.mutate({ combo: picked }, { onSuccess: keep });
+          else confirm.mutate({ combo: picked, bowlSize: choice?.bowl_size ?? "medium" }, { onSuccess: keep });
         }}
         accessibilityRole="button"
       >
@@ -162,12 +162,11 @@ export function MealOptions({ meal, date, combos, choice, dark, onDone }: MealOp
           : <Text style={[hero.ctaText, !dark && { color: "#fff" }]} numberOfLines={1}>{isCurrent ? "Keep" : "Choose"} {names(picked.dishes).main}</Text>}
       </AnimatedPressable>
       <View style={hero.links}>
-        {/* The details screen only saves a first choice, so offer it only then. */}
-        {isCurrent ? null : choice ? (
+        {choice && !isCurrent && (
           <Pressable style={hero.link} onPress={keep} accessibilityRole="button">
             <Text style={[hero.linkText, !dark && { color: colors.teal[700] }]}>Keep {names(choiceDishes(choice)).main}</Text>
           </Pressable>
-        ) : (
+        )}
           <Pressable
             style={hero.link}
             onPress={() => router.push({
@@ -178,7 +177,6 @@ export function MealOptions({ meal, date, combos, choice, dark, onDone }: MealOp
           >
             <Text style={[hero.linkText, !dark && { color: colors.teal[700] }]}>Ingredients and serving size</Text>
           </Pressable>
-        )}
       </View>
     </View>
   );

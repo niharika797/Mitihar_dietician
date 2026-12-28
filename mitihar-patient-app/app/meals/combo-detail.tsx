@@ -6,7 +6,7 @@ import * as Haptics from "expo-haptics";
 import { ChevronDown } from "../../lib/icons";
 import { QUERY_KEYS } from "../../lib/queryKeys";
 import { getComboDetails, getDailyChoices } from "../../services/meals";
-import { AnimatedPressable } from "../../components/shared";
+import { AnimatedPressable, ErrorState } from "../../components/shared";
 import { r } from "../../components/MealRow";
 import { names, useConfirmMeal, type BowlSize } from "../../components/NextMealHero";
 import { BackHeader, t } from "../../components/TealTop";
@@ -40,15 +40,31 @@ function gramsToLabel(g: number): string {
   return "a generous amount";
 }
 
+function parseCombo(json?: string): WeeklyComboV2 | null {
+  try {
+    const combo = JSON.parse(json ?? "");
+    return combo?.combo_id && Array.isArray(combo.dishes) && Array.isArray(combo.pinned_dish_ids) ? combo : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function ComboDetailScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ combo: string; date: string; mealType: string }>();
-  const combo: WeeklyComboV2 = JSON.parse(params.combo ?? "{}");
-  const date = params.date ?? "";
-  const mealType = params.mealType ?? "";
+  const combo = parseCombo(params.combo);
+  if (combo && params.date && params.mealType) return <ComboDetail combo={combo} date={params.date} mealType={params.mealType} />;
+  return (
+    <View style={t.root}>
+      <BackHeader label="Meal" />
+      <ErrorState message="This meal can't be opened. Choose it from your plan again." onRetry={() => router.replace("/(tabs)/meals")} />
+    </View>
+  );
+}
 
-  const [size, setSize] = useState<BowlSize>("medium");
-  const factor = SIZES.find(x => x.size === size)!.factor;
+function ComboDetail({ combo, date, mealType }: { combo: WeeklyComboV2; date: string; mealType: string }) {
+  const router = useRouter();
+  const [pickedSize, setSize] = useState<BowlSize | null>(null);
   const [openDish, setOpenDish] = useState<number | null>(null);
 
   const { data: dailyChoices, isFetching: choicesFetching, refetch: refetchChoices } = useQuery({
@@ -56,13 +72,15 @@ export default function ComboDetailScreen() {
     queryFn: () => getDailyChoices(date),
     staleTime: 1000 * 60 * 2,
   });
-  const alreadyChosen = dailyChoices?.choices.some(c => c.meal_type === mealType);
+  const chosen = dailyChoices?.choices.find(c => c.meal_type === mealType);
+  const isCurrent = chosen?.weekly_combo_id === combo.combo_id;
+  const size = pickedSize ?? chosen?.bowl_size ?? "medium";
+  const factor = SIZES.find(x => x.size === size)!.factor;
 
   const { data: detail, isFetching: detailFetching, refetch: refetchDetail } = useQuery({
     queryKey: ["combo-detail", combo.combo_id],
     queryFn: () => getComboDetails(combo.combo_id),
     staleTime: 1000 * 60 * 10,
-    enabled: !!combo.combo_id,
   });
   const detailFor = (id: number) => detail?.dishes.find(d => d.food_item_id === id);
   const hasIngredients = combo.dishes.some(d => detailFor(d.food_item_id)?.ingredients.length);
@@ -169,8 +187,8 @@ export default function ComboDetailScreen() {
           <AnimatedPressable style={s.cta} disabled={choicesFetching} onPress={() => refetchChoices()} accessibilityRole="button">
             {choicesFetching ? <ActivityIndicator color="#fff" /> : <Text style={s.ctaText}>Couldn't check your meals. Try again</Text>}
           </AnimatedPressable>
-        ) : alreadyChosen && !confirm.isPending && !confirm.isSuccess ? (
-          <Text style={s.chosen}>You've already chosen {mealType.toLowerCase()}. Go back to change it.</Text>
+        ) : isCurrent && size === (chosen?.bowl_size ?? "medium") && !confirm.isPending && !confirm.isSuccess ? (
+          <Text style={s.chosen}>This is your {mealType.toLowerCase()}. Pick another size to change it.</Text>
         ) : (
           <AnimatedPressable
             style={s.cta}
@@ -183,7 +201,7 @@ export default function ComboDetailScreen() {
           >
             {confirm.isPending
               ? <ActivityIndicator color="#fff" />
-              : <Text style={s.ctaText} numberOfLines={1}>Choose {size} {main}</Text>}
+              : <Text style={s.ctaText} numberOfLines={1}>{isCurrent ? "Change to" : "Choose"} {size} {main}</Text>}
           </AnimatedPressable>
         )}
       </View>

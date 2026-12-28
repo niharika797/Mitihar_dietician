@@ -1,15 +1,24 @@
 import { create } from "zustand";
 import * as Sentry from "@sentry/react-native";
 import { storage } from "../lib/storage";
+import { queryClient } from "../lib/queryClient";
 import axiosInstance, { SECURE_KEYS } from "../lib/axios";
 import type { PatientProfile } from "../types";
 import { getMyProfile } from "../services/profile";
+import { useBiometricStore } from "./useBiometricStore";
+import { useOnboardingStore } from "./useOnboardingStore";
+import { useProgressStore } from "./useProgressStore";
+
+/** A doctor's code typed at registration, used once sign-up is finished. */
+export const PENDING_CODE_KEY = "mityahar_pending_doctor_code";
 
 interface AuthState {
   // ── State ──────────────────────────────────────────────────────────────
   isAuthenticated: boolean;
   profile: PatientProfile | null;
   isLoading: boolean;
+  /** The app opened with a saved sign-in but couldn't reach the server to check it. */
+  startupFailed: boolean;
 
   // ── Actions ────────────────────────────────────────────────────────────
 
@@ -37,6 +46,8 @@ interface AuthState {
   updateAccessToken: (accessToken: string) => Promise<void>;
   setProfile: (profile: PatientProfile) => void;
   logout: () => Promise<void>;
+  /** Forgets everything about this patient on the phone. Every way of signing out ends here. */
+  clearSession: () => Promise<void>;
 
   /**
    * Called once on app mount.
@@ -46,10 +57,11 @@ interface AuthState {
   bootstrap: () => Promise<void>;
 }
 
-export const useAuthStore = create<AuthState>((set) => ({
+export const useAuthStore = create<AuthState>((set, get) => ({
   isAuthenticated: false,
   profile: null,
   isLoading: true,
+  startupFailed: false,
 
   setTokens: async (accessToken, refreshToken) => {
     await storage.setItemAsync(SECURE_KEYS.ACCESS_TOKEN, accessToken);
@@ -73,7 +85,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   logout: async () => {
     try {
-      await axiosInstance.post('/auth/register-fcm-token', { fcm_token: null });
+      await axiosInstance.post('/auth/register-fcm-token', { fcm_token: null }, { timeout: 5000 });
     } catch (e) {
       Sentry.captureException(e);
     }
@@ -81,23 +93,27 @@ export const useAuthStore = create<AuthState>((set) => ({
     // the app signs out locally either way (offline, server down).
     try {
       const refreshToken = await storage.getItemAsync(SECURE_KEYS.REFRESH_TOKEN);
-      if (refreshToken) await axiosInstance.post('/auth/logout', { refresh_token: refreshToken });
+      if (refreshToken) await axiosInstance.post('/auth/logout', { refresh_token: refreshToken }, { timeout: 5000 });
     } catch (e) {
       Sentry.captureException(e);
     }
+    await get().clearSession();
+  },
+
+  clearSession: async () => {
     await storage.deleteItemAsync(SECURE_KEYS.ACCESS_TOKEN);
     await storage.deleteItemAsync(SECURE_KEYS.REFRESH_TOKEN);
-    // Clear biometric preference from BOTH SecureStore (persisted) AND the
-    // in-memory Zustand store. Without clearing in-memory state, a new
-    // registration in the same app session would inherit enabled=true and
-    // trigger the biometric gate for a brand-new account that never set it up.
+    await storage.deleteItemAsync(PENDING_CODE_KEY);
     await storage.deleteItemAsync("mityahar_biometric_enabled");
-    const { useBiometricStore } = await import("./useBiometricStore");
     useBiometricStore.setState({ enabled: false });
-    set({ isAuthenticated: false, profile: null });
+    useOnboardingStore.getState().reset();
+    useProgressStore.getState().reset();
+    set({ isAuthenticated: false, profile: null, startupFailed: false });
+    queryClient.clear();
   },
 
   bootstrap: async () => {
+    set({ isLoading: true, startupFailed: false });
     try {
       const token = await storage.getItemAsync(SECURE_KEYS.ACCESS_TOKEN);
       if (!token) {
@@ -105,19 +121,17 @@ export const useAuthStore = create<AuthState>((set) => ({
         return;
       }
       // Pre-load profile so AuthGate has full state on the very first render
-      try {
-        const profile = await getMyProfile();
-        set({ isAuthenticated: true, profile, isLoading: false });
-      } catch {
-        // Profile fetch failed (expired tokens or transient network error).
-        // Treat as unauthenticated — the axios interceptor already wiped any
-        // expired tokens before this catch was reached. Setting true here
-        // would leave AuthGate in a false-positive authenticated state that
-        // routes users to onboarding without them ever submitting the form.
-        set({ isAuthenticated: false, isLoading: false });
+      const profile = await getMyProfile();
+      set({ isAuthenticated: true, profile, isLoading: false });
+    } catch (e: any) {
+      const status = e?.response?.status;
+      if (status === 401 || status === 403 || status === 404) {
+        await get().clearSession().catch(() => {});
+        set({ isLoading: false });
+      } else {
+        // No connection or a server problem: still signed in, so offer to try again.
+        set({ isAuthenticated: false, isLoading: false, startupFailed: true });
       }
-    } catch {
-      set({ isAuthenticated: false, isLoading: false });
     }
   },
 }));

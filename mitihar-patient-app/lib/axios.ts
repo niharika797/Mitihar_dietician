@@ -57,9 +57,19 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    if (error.response?.status !== 401 || originalRequest._retry) {
+    // The access token says whether the subscription is active, so it can be up to 15 minutes behind
+    // the profile. Refresh it once; if the answer stays 402, the profile was the old one.
+    if (error.response?.status === 402) {
+      const { useAuthStore } = await import("../store/useAuthStore");
+      const { profile, setProfile } = useAuthStore.getState();
+      if (profile?.subscription_status !== "active") return Promise.reject(error);
+      if (originalRequest._retry) setProfile({ ...profile, subscription_status: "inactive" });
+    } else if (error.response?.status !== 401) {
       return Promise.reject(error);
     }
+
+    if (originalRequest._retry) return Promise.reject(error);
+    originalRequest._retry = true;
 
     if (isRefreshing) {
       // Queue this request until the refresh completes
@@ -76,18 +86,18 @@ api.interceptors.response.use(
         .catch(Promise.reject.bind(Promise));
     }
 
-    originalRequest._retry = true;
     isRefreshing = true;
 
     try {
       const refreshToken = await storage.getItemAsync(
         SECURE_KEYS.REFRESH_TOKEN
       );
-      if (!refreshToken) throw new Error("No refresh token");
+      if (!refreshToken) throw error; // a wrong password at login ends here
 
       const { data } = await axios.post(
         `${process.env.EXPO_PUBLIC_API_URL ?? "http://10.0.2.2:8001/api/v1"}/auth/refresh`, // Audit C-1
-        { refresh_token: refreshToken }
+        { refresh_token: refreshToken },
+        { timeout: 30000 }
       );
 
       const newAccessToken: string = data.access_token;
@@ -107,14 +117,14 @@ api.interceptors.response.use(
       return api(originalRequest);
     } catch (refreshError) {
       processQueue(refreshError, null);
-      // Wipe tokens — force re-login
-      await storage.deleteItemAsync(SECURE_KEYS.ACCESS_TOKEN);
-      await storage.deleteItemAsync(SECURE_KEYS.REFRESH_TOKEN);
-      // Flip auth state so AuthGate (the app's single navigator) routes to
-      // /(auth)/login instead of leaving a dead session on screen.
-      // Dynamic import — useAuthStore imports this module, static would cycle.
-      const { useAuthStore } = await import("../store/useAuthStore");
-      useAuthStore.setState({ isAuthenticated: false, profile: null });
+      // Sign out only when the server refuses the sign-in, not when it can't be reached.
+      // AuthGate (the app's single navigator) then shows the login screen.
+      const status = (refreshError as any)?.response?.status;
+      if (status === 401 || status === 403) {
+        // Dynamic import — useAuthStore imports this module, static would cycle.
+        const { useAuthStore } = await import("../store/useAuthStore");
+        await useAuthStore.getState().clearSession();
+      }
       return Promise.reject(refreshError);
     } finally {
       isRefreshing = false;

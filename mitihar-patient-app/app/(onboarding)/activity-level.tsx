@@ -4,6 +4,7 @@ import { useRouter } from "expo-router";
 import { Check } from "../../lib/icons";
 import { OnboardingShell } from "../../components/shared";
 import { useOnboardingStore } from "../../store/useOnboardingStore";
+import { colors } from "../../constants/theme";
 
 const LEVELS = [
   { key: "sedentary",         emoji: "🪑", title: "Sedentary",          desc: "Little or no exercise, desk job" },
@@ -41,13 +42,13 @@ export default function ActivityLevelScreen() {
           {LEVELS.map(level => {
             const sel = selected === level.key;
             return (
-              <Pressable key={level.key} onPress={() => setSelected(level.key)} style={[s.card, sel && s.cardSel]}>
+              <Pressable key={level.key} onPress={() => setSelected(level.key)} accessibilityRole="radio" accessibilityState={{ checked: sel }} style={[s.card, sel && s.cardSel]}>
                 <Text style={s.emoji}>{level.emoji}</Text>
                 <View style={s.cardBody}>
                   <Text style={s.cardTitle}>{level.title}</Text>
                   <Text style={s.cardDesc}>{level.desc}</Text>
                 </View>
-                {sel && <Check size={20} color="#1E7C45" />}
+                {sel && <Check size={20} color={colors.teal[700]} />}
               </Pressable>
             );
           })}
@@ -60,13 +61,13 @@ export default function ActivityLevelScreen() {
           {CONDITIONS.map(item => {
             const sel = condition === item.key;
             return (
-              <Pressable key={item.key} onPress={() => setCondition(item.key)} style={[s.card, sel && s.cardSel]}>
+              <Pressable key={item.key} onPress={() => setCondition(item.key)} accessibilityRole="radio" accessibilityState={{ checked: sel }} style={[s.card, sel && s.cardSel]}>
                 <Text style={s.emoji}>{item.emoji}</Text>
                 <View style={s.cardBody}>
                   <Text style={s.cardTitle}>{item.title}</Text>
                   <Text style={s.cardDesc}>{item.desc}</Text>
                 </View>
-                {sel && <Check size={20} color="#1E7C45" />}
+                {sel && <Check size={20} color={colors.teal[700]} />}
               </Pressable>
             );
           })}
@@ -78,12 +79,12 @@ export default function ActivityLevelScreen() {
 
 const s = StyleSheet.create({
   section:   { marginBottom: 10 },
-  sectionTitle: { fontSize: 16, fontWeight: "700", color: "#374151", marginBottom: 12 },
+  sectionTitle: { fontSize: 16, fontFamily: "Inter_600SemiBold", color: colors.teal[900], marginBottom: 12 },
   list:      { gap: 10 },
-  card:      { flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 12, borderWidth: 1.5, borderColor: "#E5E7EB", backgroundColor: "#fff" },
-  cardSel:   { borderColor: "#23924F", backgroundColor: "#F0FDF4" },
+  card:      { flexDirection: "row", alignItems: "center", gap: 12, padding: 14, borderRadius: 14, borderWidth: 1.5, borderColor: colors.teal[300], backgroundColor: "#fff" },
+  cardSel:   { borderColor: colors.teal[700], backgroundColor: colors.teal[100] },
   emoji:     { fontSize: 24, width: 32, textAlign: "center" },
   cardBody:  { flex: 1 },
-  cardTitle: { fontSize: 15, fontWeight: "600", color: "#111827" },
-  cardDesc:  { fontSize: 12, color: "#6B7280", marginTop: 2 },
+  cardTitle: { fontSize: 15, fontFamily: "Inter_600SemiBold", color: colors.teal[900] },
+  cardDesc:  { fontSize: 12, fontFamily: "Inter_400Regular", color: colors.teal.muted, marginTop: 2 },
 });

@@ -1,138 +1,88 @@
 /**
- * BiometricGate.tsx
- * Sits between bootstrap() completing and the app rendering.
- * If biometric is enabled, shows a lock screen with fingerprint/Face ID prompt.
- *
- * States:
- *   idle      — checking if biometric needed (brief)
- *   locked    — showing the lock UI, waiting for user to tap "Unlock"
- *   unlocked  — passed, renders children normally
- *   fallback  — biometric failed 3x, show "Use Password" button
+ * Fingerprint lock. Wraps the app: nothing behind it is drawn until it is unlocked, and it locks
+ * again when the app comes back after more than LOCK_AFTER_MS in the background.
  */
-import React, { useEffect, useState, useCallback } from "react";
-import { View, Text, Pressable, StyleSheet } from "react-native";
-import Svg, { Ellipse, Path } from "react-native-svg";
+import React, { useEffect, useRef, useState } from "react";
+import { AppState, StyleSheet, Text, View } from "react-native";
 import { useAuthStore } from "../store/useAuthStore";
 import { useBiometricStore } from "../store/useBiometricStore";
-import { useRouter } from "expo-router";
+import { Button } from "./shared";
+import { Logo } from "./Logo";
+import { colors } from "../constants/theme";
 
-type GateState = "idle" | "locked" | "unlocked" | "fallback";
-
-const MAX_ATTEMPTS = 3;
+// Long enough to copy a doctor's code from another app without losing your place.
+const LOCK_AFTER_MS = 60_000;
 
 export default function BiometricGate({ children }: { children: React.ReactNode }) {
-  const router = useRouter();
-  const { isAuthenticated, isLoading: authLoading } = useAuthStore();
-  const { enabled, isReady: biometricReady, setLastUnlocked } = useBiometricStore();
+  const { isAuthenticated } = useAuthStore();
+  const { enabled, isReady } = useBiometricStore();
+  // Signing in with a password, or turning the lock on, counts as unlocked. Reopening the app doesn't.
+  const [unlocked, setUnlocked] = useState(false);
+  const [hint, setHint] = useState("");
+  const asking = useRef(false);
 
-  const [gateState, setGateState] = useState<GateState>("idle");
-  const [attempts, setAttempts] = useState(0);
-  const [hint, setHint]         = useState("");
+  const mustUnlock = isAuthenticated && enabled;
+  const locked = mustUnlock && !unlocked;
 
-  // Only make the gate decision once BOTH stores have finished loading.
-  // Previously this effect depended on [isAuthenticated, enabled] separately,
-  // which caused a double-fire: first when bootstrap() finished (enabled=false →
-  // unlocked), then again when checkHardware() finished (enabled=true → locked).
-  // Now we wait for authLoading=false AND biometricReady=true before acting.
   useEffect(() => {
-    if (authLoading || !biometricReady) return;  // both must be settled first
+    if (isReady && !mustUnlock) setUnlocked(true);
+  }, [isReady, mustUnlock]);
 
-    if (!isAuthenticated) {
-      setGateState("unlocked"); // not logged in — let AuthGate handle routing
-      return;
-    }
-    if (!enabled) {
-      setGateState("unlocked"); // biometric off — open normally
-      return;
-    }
-    setGateState("locked");
-    triggerPrompt();            // auto-show prompt on first lock
-  }, [authLoading, biometricReady, isAuthenticated, enabled]);
+  useEffect(() => {
+    let leftAt: number | null = null;
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "background") {
+        leftAt = Date.now();
+      } else if (state === "active" && leftAt !== null) {
+        if (mustUnlock && Date.now() - leftAt > LOCK_AFTER_MS) setUnlocked(false);
+        leftAt = null;
+      }
+    });
+    return () => sub.remove();
+  }, [mustUnlock]);
 
-  const triggerPrompt = useCallback(async () => {
+  const askToUnlock = async () => {
+    if (asking.current) return;
+    asking.current = true;
     try {
       const LocalAuth = await import("expo-local-authentication");
-      const supportedTypes = await LocalAuth.supportedAuthenticationTypesAsync();
-      const isFace = supportedTypes.includes(
-        LocalAuth.AuthenticationType.FACIAL_RECOGNITION
-      );
       const result = await LocalAuth.authenticateAsync({
         promptMessage: "Unlock Mitihar",
-        fallbackLabel: "Use Password",
         cancelLabel: "Cancel",
-        disableDeviceFallback: false,
       });
-      if (result.success) {
-        setLastUnlocked();
-        setGateState("unlocked");
-      } else {
-        const next = attempts + 1;
-        setAttempts(next);
-        if (result.error === "user_cancel") {
-          setHint("Tap to try again");
-        } else if (next >= MAX_ATTEMPTS) {
-          setHint("Too many attempts. Use your password.");
-          setGateState("fallback");
-        } else {
-          setHint(`${MAX_ATTEMPTS - next} attempt${MAX_ATTEMPTS - next === 1 ? "" : "s"} remaining`);
-        }
-      }
+      setHint(result.success ? "" : "That didn't work. Try again.");
+      if (result.success) setUnlocked(true);
     } catch {
-      setGateState("unlocked"); // graceful fallback if library fails
+      // Stays locked: an error must not open someone's health records.
+      setHint("Your phone couldn't check your fingerprint.");
+    } finally {
+      asking.current = false;
     }
-  }, [attempts]);
-
-  const handleFallback = async () => {
-    const { logout } = useAuthStore.getState();
-    await logout();
-    router.replace("/(auth)/login");
   };
 
-  if (gateState === "idle" || gateState === "unlocked") {
-    return <>{children}</>;
-  }
+  useEffect(() => {
+    if (isReady && locked) askToUnlock();
+  }, [isReady, locked]);
 
-  // ── Lock screen UI ──────────────────────────────────────────────────────
+  if (!isReady) return null; // whether there is a lock isn't known yet
+  if (!locked) return <>{children}</>;
+
   return (
     <View style={s.root}>
-      <View style={s.logoWrap}>
-        <Svg width={52} height={52} viewBox="0 0 48 48">
-          <Ellipse cx={24} cy={30} rx={14} ry={10} fill="#DCFCE7" />
-          <Path d="M24 8 C 24 8, 12 18, 12 28 C 12 36 18 40 24 40 C 30 40 36 36 36 28 C 36 18 24 8 24 8Z" fill="#1E7C45" opacity={0.92} />
-          <Path d="M24 8 C 24 8, 24 22, 24 38" stroke="#34B164" strokeWidth={1.5} strokeDasharray="2 3" />
-        </Svg>
+      <Logo />
+      <Text style={s.title} accessibilityRole="header">Mitihar is locked</Text>
+      <Text style={s.hint} accessibilityLiveRegion="polite">{hint || "Use your fingerprint to continue."}</Text>
+      <View style={s.actions}>
+        <Button label="Unlock" onPress={askToUnlock} />
+        <Button label="Log in with your password" variant="ghost" onPress={() => useAuthStore.getState().logout()} />
       </View>
-
-      <Text style={s.appName}>Mitihar</Text>
-      <Text style={s.lockLabel}>🔒 App Locked</Text>
-      <Text style={s.lockSub}>Verify your identity to continue</Text>
-
-      {hint !== "" && <Text style={s.hint}>{hint}</Text>}
-
-      {gateState === "fallback" ? (
-        <Pressable style={s.fallbackBtn} onPress={handleFallback}>
-          <Text style={s.fallbackText}>Use Password Instead</Text>
-        </Pressable>
-      ) : (
-        <Pressable style={s.unlockBtn} onPress={triggerPrompt}>
-          <Text style={s.unlockIcon}>👆</Text>
-          <Text style={s.unlockText}>Tap to Unlock</Text>
-        </Pressable>
-      )}
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  root:        { flex: 1, backgroundColor: "#fff", alignItems: "center", justifyContent: "center", gap: 12 },
-  logoWrap:    { width: 80, height: 80, borderRadius: 20, backgroundColor: "#F0FDF4", alignItems: "center", justifyContent: "center", marginBottom: 8 },
-  appName:     { fontSize: 28, fontWeight: "700", color: "#1E7C45" },
-  lockLabel:   { fontSize: 18, fontWeight: "600", color: "#111827", marginTop: 16 },
-  lockSub:     { fontSize: 14, color: "#6B7280", textAlign: "center", paddingHorizontal: 40 },
-  hint:        { fontSize: 13, color: "#DC2626", marginTop: 4 },
-  unlockBtn:   { marginTop: 24, alignItems: "center", gap: 6, padding: 20, borderRadius: 20, borderWidth: 1.5, borderColor: "#DCFCE7", backgroundColor: "#F0FDF4" },
-  unlockIcon:  { fontSize: 36 },
-  unlockText:  { fontSize: 14, fontWeight: "600", color: "#1E7C45" },
-  fallbackBtn: { marginTop: 24, height: 48, paddingHorizontal: 32, borderRadius: 24, backgroundColor: "#F3F4F6", alignItems: "center", justifyContent: "center" },
-  fallbackText:{ fontSize: 14, fontWeight: "500", color: "#374151" },
+  root:     { flex: 1, backgroundColor: "#fff", alignItems: "center", justifyContent: "center", paddingHorizontal: 20, gap: 8 },
+  title:    { fontSize: 24, fontFamily: "Inter_600SemiBold", color: colors.teal[900] },
+  hint:     { fontSize: 15, lineHeight: 21, fontFamily: "Inter_400Regular", color: colors.teal.muted, textAlign: "center" },
+  actions:  { alignSelf: "stretch", marginTop: 20, gap: 4 },
 });

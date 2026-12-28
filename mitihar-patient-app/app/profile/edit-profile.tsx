@@ -9,14 +9,20 @@ import { r } from "../../components/MealRow";
 import { BackHeader, t } from "../../components/TealTop";
 import { QUERY_KEYS } from "../../lib/queryKeys";
 import { getApiError } from "../../lib/getApiError";
+import type { PatientProfile } from "../../types";
 import { colors } from "../../constants/theme";
+import { BirthDatePicker } from "../../components/BirthDatePicker";
+import { birthDateError, HEIGHT, inRange, isoDate, toNumber, WEIGHT } from "../../utils/body";
+
+const UNITS: Record<string, string> = { kg: "kilograms", cm: "centimetres" };
+const text = (n?: number | null) => (n ? String(n) : "");
 
 function Field({ label, hint, error, unit, ...input }: TextInputProps & { label: string; hint?: string; error?: string; unit?: string }) {
   return (
     <View style={s.field}>
       <Text style={r.title}>{label}</Text>
       <View style={[s.box, !!error && { borderColor: colors.error }]}>
-        <TextInput {...input} style={s.input} accessibilityLabel={unit ? `${label} in kilograms` : label} />
+        <TextInput {...input} style={s.input} accessibilityLabel={unit ? `${label} in ${UNITS[unit]}` : label} />
         {!!unit && <Text style={r.sub}>{unit}</Text>}
       </View>
       {error ? <Text style={s.error} accessibilityLiveRegion="polite">{error}</Text> : !!hint && <Text style={r.sub}>{hint}</Text>}
@@ -32,21 +38,38 @@ export default function EditProfileScreen() {
   const setProfile = useAuthStore(st => st.setProfile);
 
   const [name, setName] = useState(profile?.name ?? "");
-  const [weight, setWeight] = useState(profile?.weight_kg ? String(profile.weight_kg) : "");
+  const [phone, setPhone] = useState(profile?.phone ?? "");
+  const [height, setHeight] = useState(text(profile?.height_cm));
+  const [weight, setWeight] = useState(text(profile?.weight_kg));
+  const [goal, setGoal] = useState(text(profile?.target_weight_kg));
+  const [y, m, d] = (profile?.date_of_birth ?? "--").split("-").map(part => part && String(Number(part)));
+  const [birth, setBirth] = useState({ day: d, month: m, year: y });
 
-  const newName = name.trim();
-  const newWeight = Number(weight.replace(",", "."));
-  const nameChanged = newName !== (profile?.name ?? "");
-  const weightChanged = weight.trim() === "" ? !!profile?.weight_kg : newWeight !== profile?.weight_kg;
-  const nameError = newName ? undefined : "Enter your name";
-  // Same limits as the Progress tab.
-  const weightError = weightChanged && !(newWeight >= 20 && newWeight <= 300) ? "Enter a weight from 20 to 300 kg" : undefined;
+  // An emptied box is an error, except for the phone number and the goal weight.
+  const kgError = `Enter a weight from ${WEIGHT.min} to ${WEIGHT.max} kg`;
+  const errors = {
+    name: name.trim() ? undefined : "Enter your name",
+    phone: !phone.trim() || /^\+?[\d\s\-()]{7,20}$/.test(phone.trim()) ? undefined : "Enter a phone number, such as +91 98765 43210",
+    height: height === text(profile?.height_cm) || inRange(height, HEIGHT) ? undefined : `Enter a height from ${HEIGHT.min} to ${HEIGHT.max} cm`,
+    weight: weight === text(profile?.weight_kg) || inRange(weight, WEIGHT) ? undefined : kgError,
+    goal: !goal.trim() || inRange(goal, WEIGHT) ? undefined : kgError,
+    birth: !profile?.date_of_birth && !birth.day && !birth.month && !birth.year ? undefined
+      : birth.day && birth.month && birth.year ? birthDateError(birth.day, birth.month, birth.year) : "Choose a day, month and year",
+  };
+  const born = birth.day && birth.month && birth.year ? isoDate(birth.day, birth.month, birth.year) : undefined;
+
+  // Only what changed: sending the same weight again would still count as an update.
+  const changes: Partial<PatientProfile> & { height?: number } = {
+    ...(name.trim() !== (profile?.name ?? "") && { name: name.trim() }),
+    ...(phone.trim() !== (profile?.phone ?? "") && { phone: phone.trim() || null }),
+    ...(height !== text(profile?.height_cm) && { height: toNumber(height) }),
+    ...(weight !== text(profile?.weight_kg) && { weight_kg: toNumber(weight) }),
+    ...(goal !== text(profile?.target_weight_kg) && { target_weight_kg: goal.trim() ? toNumber(goal) : null }),
+    ...(born && born !== profile?.date_of_birth && { date_of_birth: born }),
+  };
 
   const saveMut = useMutation({
-    mutationFn: () => updateProfile({
-      ...(nameChanged && { name: newName }),
-      ...(weightChanged && { weight_kg: newWeight }),
-    }),
+    mutationFn: () => updateProfile(changes),
     onSuccess: (updated) => {
       setProfile(updated);
       qc.invalidateQueries({ queryKey: QUERY_KEYS.ME });
@@ -65,7 +88,9 @@ export default function EditProfileScreen() {
             <Text style={t.title} accessibilityRole="header">Edit profile</Text>
           </View>
 
-          <Field label="Name" value={name} onChangeText={edit(setName)} maxLength={100} autoComplete="name" autoCapitalize="words" editable={!saveMut.isPending} error={nameError} />
+          <Field label="Name" value={name} onChangeText={edit(setName)} maxLength={100} autoComplete="name" autoCapitalize="words" editable={!saveMut.isPending} error={errors.name} />
+          <Field label="Phone" value={phone} onChangeText={edit(setPhone)} maxLength={20} keyboardType="phone-pad" autoComplete="tel" editable={!saveMut.isPending} error={errors.phone} />
+          <Field label="Height" unit="cm" value={height} onChangeText={edit(setHeight)} keyboardType="decimal-pad" maxLength={6} editable={!saveMut.isPending} error={errors.height} />
           <Field
             label="Weight"
             unit="kg"
@@ -74,9 +99,15 @@ export default function EditProfileScreen() {
             keyboardType="decimal-pad"
             maxLength={6}
             editable={!saveMut.isPending}
-            error={weightError}
+            error={errors.weight}
             hint="You can change it once every 28 days."
           />
+          <Field label="Goal weight" unit="kg" value={goal} onChangeText={edit(setGoal)} keyboardType="decimal-pad" maxLength={6} editable={!saveMut.isPending} error={errors.goal} hint="Leave it empty if you don't have one." />
+          <View style={s.field}>
+            <Text style={r.title}>Birth date</Text>
+            <BirthDatePicker value={birth} onChange={v => { setBirth(v); saveMut.reset(); }} />
+            {errors.birth && <Text style={s.error} accessibilityLiveRegion="polite">{errors.birth}</Text>}
+          </View>
 
           <View style={s.save}>
             {saveMut.isError && (
@@ -86,7 +117,7 @@ export default function EditProfileScreen() {
               label="Save changes"
               haptic
               loading={saveMut.isPending}
-              disabled={!(nameChanged || weightChanged) || !!nameError || !!weightError}
+              disabled={!Object.keys(changes).length || Object.values(errors).some(Boolean)}
               onPress={() => saveMut.mutate(undefined, { onSuccess: () => router.back() })}
             />
           </View>
@@ -97,11 +128,6 @@ export default function EditProfileScreen() {
               <Text style={r.title}>Email</Text>
               <Text style={r.sub}>{profile?.email ?? "Not set"}</Text>
             </View>
-          </View>
-          {/* The server ignores target_weight_kg and phone in PUT /users/me, so neither is a field. */}
-          <View style={r.row} accessible>
-            <Text style={[r.title, { flex: 1 }]}>Goal weight</Text>
-            <Text style={r.value}>{profile?.target_weight_kg ? `${profile.target_weight_kg} kg` : "Not set"}</Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

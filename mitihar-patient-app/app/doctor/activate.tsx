@@ -1,10 +1,11 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Search } from "../../lib/icons";
 import { activateSubscription, getMyProfile } from "../../services/profile";
-import { useAuthStore } from "../../store/useAuthStore";
+import { PENDING_CODE_KEY, useAuthStore } from "../../store/useAuthStore";
+import { storage } from "../../lib/storage";
 import { Button, useToast } from "../../components/shared";
 import { BackHeader, t } from "../../components/TealTop";
 import { r } from "../../components/MealRow";
@@ -22,6 +23,8 @@ export default function ActivateScreen() {
   const { showToast } = useToast();
   const { setProfile, setTokens, updateAccessToken } = useAuthStore();
   const [code, setCode] = useState("");
+  // A code typed at registration that didn't work then
+  useEffect(() => { storage.getItemAsync(PENDING_CODE_KEY).then(c => { if (c) setCode(now => now || c); }).catch(() => {}); }, []);
 
   const activateMut = useMutation({
     mutationFn: async () => {
@@ -37,6 +40,7 @@ export default function ActivateScreen() {
       return getMyProfile().catch(() => resp.patient);
     },
     onSuccess: (profile) => {
+      storage.deleteItemAsync(PENDING_CODE_KEY);
       setProfile(profile);
       qc.invalidateQueries({ queryKey: QUERY_KEYS.ME });
       showToast("Your plan is active", "success");

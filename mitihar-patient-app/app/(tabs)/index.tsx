@@ -10,7 +10,7 @@ import { QUERY_KEYS } from "../../lib/queryKeys";
 import { localDate } from "../../lib/localDate";
 import { getTodaySummary, logMeal, getStreak } from "../../services/progress"; // Audit C-6: added getStreak
 import { getWeeklyPlan } from "../../services/meals";
-import { getRequestStatus, getMyProfile, getMyVisit } from "../../services/profile";
+import { getRequestStatus, getMyProfile, getMyVisit, getPendingVisits } from "../../services/profile";
 import { getDailyChoices, getBeverages, type Beverage } from "../../services/meals";
 import { useAuthStore } from "../../store/useAuthStore";
 import { useProgressStore } from "../../store/useProgressStore";
@@ -28,6 +28,7 @@ import { CopilotStep, walkthroughable } from "react-native-copilot";
 // ── HomeHeader ─────────────────────────────────────────────────────────────────
 interface HomeHeaderProps {
   streak?: number; // undefined until loaded
+  waiting: boolean; // something needs an answer from the patient
   onBellPress: () => void;
 }
 
@@ -38,7 +39,7 @@ interface HomeHeaderProps {
 // No entrance animation: on the Vivo test phone it sometimes froze partway,
 // leaving the header on top of the dish name.
 const HomeHeader = React.forwardRef<View, HomeHeaderProps>(function HomeHeader(
-  { streak, onBellPress },
+  { streak, waiting, onBellPress },
   ref,
 ) {
   return (
@@ -52,8 +53,9 @@ const HomeHeader = React.forwardRef<View, HomeHeaderProps>(function HomeHeader(
           <Text style={s.streakText}>{streak ?? 0}-day streak</Text>
         </View>
       </View>
-      <AnimatedPressable onPress={onBellPress} style={s.bell} accessibilityRole="button" accessibilityLabel="Notifications">
+      <AnimatedPressable onPress={onBellPress} style={s.bell} accessibilityRole="button" accessibilityLabel={waiting ? "Notifications, something needs you" : "Notifications"}>
         <Bell size={20} color="#fff" />
+        {waiting && <View style={s.badge} />}
       </AnimatedPressable>
     </View>
   );
@@ -229,6 +231,10 @@ export default function HomeScreen() {
     onError: () => showToast("Couldn't add the drink. Try again.", "error"),
   });
 
+  // Same query as PendingVisitSection. The bell shows only what needs an answer from the patient.
+  const { data: visits } = useQuery({ queryKey: QUERY_KEYS.PENDING_VISITS, queryFn: getPendingVisits });
+  const waiting = !!visits?.length || (isActiveWithDoctor && !!profile?.expiring_soon && !profile.renewal_requested);
+
   // ── Derived UI values ─────────────────────────────────────────────────────
   const date = localDate();
   const weekPlan = plan as WeekResponseV2 | undefined;
@@ -295,7 +301,7 @@ export default function HomeScreen() {
             hid it, and the product tour that points at it, for new accounts. */}
         <View style={s.top}>
           <CopilotStep text="This is your home — your daily meal plan and progress at a glance." order={1} name="home">
-            <CopilotHomeHeader streak={streakData?.streak_days} onBellPress={() => router.push("/home/notifications")} />
+            <CopilotHomeHeader streak={streakData?.streak_days} waiting={waiting} onBellPress={() => router.push("/home/notifications")} />
           </CopilotStep>
           {hero}
         </View>
@@ -450,6 +456,7 @@ const s = StyleSheet.create({
   streak:     { flexDirection: "row", alignItems: "center", gap: 4, marginTop: 1 },
   streakText: { fontSize: 13, fontFamily: REG, color: colors.teal[300] },
   bell:       { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
+  badge:      { position: "absolute", top: 12, right: 12, width: 10, height: 10, borderRadius: 5, backgroundColor: colors.warm[400], borderWidth: 1.5, borderColor: colors.teal[700] },
   day:        { flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 12 },
   left:       { fontSize: 36, lineHeight: 42, letterSpacing: -1.2, fontFamily: SEMI, color: INK, fontVariant: ["tabular-nums"] },
   daySub:     { fontSize: 15, fontFamily: REG, color: colors.teal.muted, marginTop: 4, fontVariant: ["tabular-nums"] },

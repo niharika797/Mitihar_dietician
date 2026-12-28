@@ -57,6 +57,7 @@ export interface DailyChoicesResponse {
     food_item_id: number;
     calories: number;
     weekly_combo_id: number | null;
+    bowl_size: "small" | "medium" | "large" | null;
     recipe_name: string;
     dishes: Array<{ food_item_id: number; slot_type: string; calories: number; recipe_name: string }>;
   }>;

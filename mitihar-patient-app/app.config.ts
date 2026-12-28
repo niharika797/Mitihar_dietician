@@ -18,7 +18,10 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ios: {
     supportsTablet: false,
     bundleIdentifier: "com.mitihar.patient",
-    googleServicesFile: "./GoogleService-Info.plist",
+    // Gitignored, as on Android below: without it the app builds with push notifications off.
+    googleServicesFile:
+      process.env.GOOGLE_SERVICES_PLIST ??
+      (existsSync("./GoogleService-Info.plist") ? "./GoogleService-Info.plist" : undefined),
   },
   android: {
     adaptiveIcon: {

@@ -1,6 +1,7 @@
 import React from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
 import { Check } from "../../lib/icons";
+import { colors } from "../../constants/theme";
 
 interface ChipGridProps {
   options: string[];
@@ -19,6 +20,8 @@ export function ChipGrid({ options, selected, onToggle, columns = 2, small = fal
           <Pressable
             key={opt}
             onPress={() => onToggle(opt)}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: sel }}
             style={[
               s.chip,
               columns === 1 && s.chipFull,
@@ -26,7 +29,7 @@ export function ChipGrid({ options, selected, onToggle, columns = 2, small = fal
               small && s.chipSmall,
             ]}
           >
-            {sel && <Check size={small ? 12 : 14} color="#166534" />}
+            {sel && <Check size={small ? 12 : 14} color={colors.teal[700]} />}
             <Text style={[s.label, sel && s.labelSel, small && s.labelSmall]} numberOfLines={2}>
               {opt}
             </Text>
@@ -43,9 +46,9 @@ const s = StyleSheet.create({
   chip: {
     flexBasis: "47%", flexGrow: 1,
     height: 48,
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1.5,
-    borderColor: "#E5E7EB",
+    borderColor: colors.teal[300],
     backgroundColor: "#fff",
     alignItems: "center",
     justifyContent: "center",
@@ -54,9 +57,9 @@ const s = StyleSheet.create({
     paddingHorizontal: 8,
   },
   chipFull:   { flexBasis: "100%", flexGrow: 0 },
-  chipSel:    { borderColor: "#1E7C45", backgroundColor: "#DCFCE7" },
+  chipSel:    { borderColor: colors.teal[700], backgroundColor: colors.teal[100] },
   chipSmall:  { height: 42 },
-  label:      { fontSize: 13, fontWeight: "500", color: "#374151", textAlign: "center" },
-  labelSel:   { color: "#166534" },
-  labelSmall: { fontSize: 12 },
+  label:      { fontSize: 13, fontFamily: "Inter_500Medium", color: colors.teal[900], textAlign: "center" },
+  labelSel:   { color: colors.teal[700] },
+  labelSmall: { fontSize: 12, fontFamily: "Inter_400Regular" },
 });

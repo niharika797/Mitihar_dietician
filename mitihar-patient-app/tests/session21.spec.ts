@@ -91,6 +91,7 @@ async function chooseLunch(page: Page, index: number): Promise<string> {
   const name = (await option.locator("div").filter({ hasNotText: "with " }).last().textContent()) ?? "";
   await option.click();
   await page.getByRole("button", { name: /^(Choose|Keep) / }).first().click();
+  await expect(lunch).not.toHaveAttribute("aria-expanded", "true"); // saved, and the row has closed
   return name.trim();
 }
 

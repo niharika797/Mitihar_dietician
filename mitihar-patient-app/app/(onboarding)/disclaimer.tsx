@@ -5,9 +5,10 @@ import { storage } from "../../lib/storage";
 import { useMutation } from "@tanstack/react-query";
 import { OnboardingShell, useToast } from "../../components/shared";
 import { useOnboardingStore } from "../../store/useOnboardingStore";
-import { useAuthStore } from "../../store/useAuthStore";
+import { PENDING_CODE_KEY, useAuthStore } from "../../store/useAuthStore";
 import { submitOnboarding, acceptDisclaimer, activateSubscription, getMyProfile } from "../../services/profile";
 import { getApiError } from "../../lib/getApiError";
+import { colors } from "../../constants/theme";
 
 export default function DisclaimerScreen() {
   const router = useRouter();
@@ -31,26 +32,27 @@ export default function DisclaimerScreen() {
 
       // If the patient registered with a doctor code, activate their subscription now.
       // This is the only correct place — after onboarding + disclaimer, before redirect.
-      const pendingCode = await storage.getItemAsync("mityahar_pending_doctor_code");
+      let codeProblem: string | undefined;
+      const pendingCode = await storage.getItemAsync(PENDING_CODE_KEY);
       if (pendingCode) {
         try {
           const result = await activateSubscription(pendingCode);
           // Update both tokens so the patient's next request carries sub_status=active.
           await setTokens(result.access_token, result.refresh_token);
-        } catch (_) {
-          // Code expired or already used — don't crash the onboarding flow.
-          // Patient lands as inactive and can retry from Account → Activate Subscription.
-        } finally {
-          await storage.deleteItemAsync("mityahar_pending_doctor_code");
+          await storage.deleteItemAsync(PENDING_CODE_KEY);
+        } catch (e) {
+          // Sign-up still counts. The code stays saved and is filled in on the "Enter a code" screen.
+          codeProblem = getApiError(e, "Your doctor's code didn't work.");
         }
       }
 
-      return getMyProfile();
+      return { profile: await getMyProfile(), codeProblem };
     },
-    onSuccess: (profile) => {
+    onSuccess: ({ profile, codeProblem }) => {
       setProfile(profile);
       reset();
-      showToast("Profile complete! Welcome to Mitihar 🎉", "success");
+      if (codeProblem) showToast(`${codeProblem} Your profile is saved: enter the code again from Home.`, "error");
+      else showToast("Your profile is complete", "success");
       router.replace("/(onboarding)/complete");
     },
     onError: (err: any) => {
@@ -83,7 +85,7 @@ export default function DisclaimerScreen() {
         </ScrollView>
 
         {/* Accept checkbox */}
-        <Pressable onPress={() => setAccepted(v => !v)} style={s.checkRow}>
+        <Pressable onPress={() => setAccepted(v => !v)} accessibilityRole="checkbox" accessibilityState={{ checked: accepted }} style={s.checkRow}>
           <View style={[s.checkbox, accepted && s.checkboxSel]}>
             {accepted && (
               <View style={s.checkmark}>
@@ -96,7 +98,7 @@ export default function DisclaimerScreen() {
 
         {submitMut.isPending && (
           <View style={s.loadingRow}>
-            <ActivityIndicator color="#1E7C45" size="small" />
+            <ActivityIndicator color={colors.teal[700]} size="small" />
             <Text style={s.loadingText}>Saving your profile...</Text>
           </View>
         )}
@@ -107,14 +109,14 @@ export default function DisclaimerScreen() {
 
 const s = StyleSheet.create({
   form:         { flex: 1, gap: 20 },
-  box:          { flex: 1, backgroundColor: "#F9FAFB", borderWidth: 1, borderColor: "#E5E7EB", borderRadius: 12, padding: 16 },
-  boxHeading:   { fontSize: 13, fontWeight: "700", color: "#111827", marginBottom: 12, letterSpacing: 0.5 },
-  boxBody:      { fontSize: 12, color: "#374151", lineHeight: 20 },
+  box:          { flex: 1, backgroundColor: colors.teal[50], borderWidth: 1, borderColor: colors.teal[300], borderRadius: 14, padding: 16 },
+  boxHeading:   { fontSize: 13, fontFamily: "Inter_600SemiBold", color: colors.teal[900], marginBottom: 12, letterSpacing: 0.5 },
+  boxBody:      { fontSize: 12, fontFamily: "Inter_400Regular", color: colors.teal[900], lineHeight: 20 },
   checkRow:     { flexDirection: "row", alignItems: "flex-start", gap: 12 },
-  checkbox:     { width: 22, height: 22, borderRadius: 6, borderWidth: 2, borderColor: "#D1D5DB", backgroundColor: "#fff", alignItems: "center", justifyContent: "center", marginTop: 1 },
-  checkboxSel:  { borderColor: "#1E7C45", backgroundColor: "#1E7C45" },
+  checkbox:     { width: 22, height: 22, borderRadius: 6, borderWidth: 2, borderColor: colors.teal[400], backgroundColor: "#fff", alignItems: "center", justifyContent: "center", marginTop: 1 },
+  checkboxSel:  { borderColor: colors.teal[700], backgroundColor: colors.teal[700] },
   checkmark:    { alignItems: "center", justifyContent: "center" },
-  checkLabel:   { flex: 1, fontSize: 15, fontWeight: "500", color: "#111827", lineHeight: 22 },
+  checkLabel:   { flex: 1, fontSize: 15, fontFamily: "Inter_500Medium", color: colors.teal[900], lineHeight: 22 },
   loadingRow:   { flexDirection: "row", alignItems: "center", gap: 8, justifyContent: "center" },
-  loadingText:  { fontSize: 13, color: "#6B7280" },
+  loadingText:  { fontSize: 13, fontFamily: "Inter_400Regular", color: colors.teal.muted },
 });
