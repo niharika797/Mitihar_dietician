@@ -1219,3 +1219,18 @@ refs to soft-deleted dishes + 1 dangling id 3718 (JSONB snapshots, display safe)
 - Shared fixes: `BottomSheet` handles the keyboard and Android Back (only on the screen in front), `getRequestStatus` returns `none` on 404 for every caller, no entrance animation on the Home header (it froze on one phone).
 - Built by several agents with one owner per file. Shared files were edited by the coordinator only.
 - Open problems: `docs/planning/ISSUES_AFTER_REDESIGN.md`.
+
+---
+
+## Audit fixes (2026-12-28)
+
+**Status:** done on `fix/audit-2026-12`, not pushed.
+
+- Safety: `app/services/dish_safety.py` decides what is unsafe for a patient. The generator, meal choice, pantry, doctor edits and every read use it. Typed words such as "dairy" or "legumes" reach the whole food group, and the doctor sees a notice when a typed allergy matches no known food.
+- Data: `scripts/correct_dish_data.py` fixed diet labels, garbled ingredients and oversized amounts. A fresh install by `db-backups/RESTORE.md` gives exactly the same 1,779 live dishes as the working database.
+- Doctor recipes: name, "contains" answer, copy from a similar dish. Ingredients are optional.
+- Accounts: single-use MFA codes, lockouts for every role, password change, safe Google linking, full erasure, access log.
+- Billing: one service starts, extends and ends subscriptions.
+- Tools: `python-jose` replaced by `pyjwt`, vulnerable packages updated, required type check, database tests in CI, server image without root.
+- Phone app: sign-up, session, app lock, profile editing, screen-reader labels, no Android backup of health answers.
+- Tests added: `test_dish_safety`, `test_correct_dish_data`, `test_plan_allergens_db`, `test_dish_flow_db`, `test_account_security_db`, `test_billing_db`, `test_privacy_db`, `test_weekly_job_db`, patient app `signup.spec.ts`.
