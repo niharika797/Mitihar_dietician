@@ -23,6 +23,7 @@ from ..services.diet_plan_service import PLAN_FIELDS, DietPlanService, build_use
 from ..services.meal_generator.calculations import (
     calculate_bmr, calculate_tdee, calculate_bmi,
 )
+from ..services.user_service import profile_response
 from ..services.token_service import (
     current_cycle, set_subscription,
     is_chargeable_visit, VISIT_CHARGE_INR,
@@ -138,7 +139,7 @@ async def onboard_patient(
     changed = any(getattr(updated, f) != before[f] for f in PLAN_FIELDS)
     background_tasks.add_task(_launch_plan_background, updated.id, build_user_data(updated), changed)
 
-    return updated
+    return await profile_response(session, updated)
 
 
 # ─── POST /api/v1/patients/activate ───────────────────────────────────────
@@ -192,7 +193,7 @@ async def activate_subscription(
     tokens = await _issue_tokens(token_data, session=session)
 
     return ActivationResponse(
-        patient=PatientProfileResponse.model_validate(updated),
+        patient=await profile_response(session, updated),
         access_token=tokens["access_token"],
         refresh_token=tokens["refresh_token"]
     )

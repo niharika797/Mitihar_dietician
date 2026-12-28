@@ -1,3 +1,4 @@
+import logging
 import re
 import secrets
 import string
@@ -28,6 +29,7 @@ from ..models.db_models import (
     WeeklyCombo, RecipeIngredient,
     DataChangeRequest, DataChangeAuditLog,
 )
+from ..services.audit_service import log_action
 from ..services.diet_plan_service import DietPlanService, PlanGenerationError, build_user_data
 from ..services.dish_safety import dish_conflicts, label_problem, suggest_allergens, unsafe_for_plan
 from ..services.dish_service import get_assignable_dish, normalize_dish_name, save_doctor_recipe
@@ -49,7 +51,25 @@ from ..schemas.doctor import (
     WeeklyPlanApproveRequest, ComboSwapRequest, WeeklyDishPatchRequest,
 )
 
-router = APIRouter()
+# These write their own, more detailed entry.
+_AUDITED_THEMSELVES = {"record_patient_visit", "approve_renewal"}
+
+
+async def _audit_patient_access(
+    request: Request, doctor: Doctor = Depends(get_current_doctor), session: AsyncSession = Depends(get_db),
+) -> None:
+    """Log who opened or changed which patient's record. In the request's own transaction, so refused requests leave no entry."""
+    name = request.scope["route"].name
+    kind = next((k for k in ("patient_id", "request_id") if request.path_params.get(k, "").isdigit()), None)
+    if kind and name not in _AUDITED_THEMSELVES:
+        await log_action(
+            session, actor_id=doctor.id, actor_role="doctor", action=name,
+            entity_type="patient" if kind == "patient_id" else "patient_request", entity_id=int(request.path_params[kind]),
+            ip_address=request.client.host if request.client else None,
+        )
+
+
+router = APIRouter(dependencies=[Depends(_audit_patient_access)])
 
 
 def _doctor_id(request: Request) -> int:
@@ -323,6 +343,8 @@ async def get_plan_overrides(
 @router.get("/requests", response_model=list[PatientRequestDetail])
 async def list_requests(
     request: Request,
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
     session: AsyncSession = Depends(get_db),
 ):
@@ -334,7 +356,7 @@ async def list_requests(
             PatientRequest.status == "pending",
         )
         .options(selectinload(PatientRequest.patient))
-        .order_by(PatientRequest.requested_at.desc())
+        .order_by(PatientRequest.requested_at.desc()).limit(limit).offset(offset)
     )
     return result.scalars().all()
 
@@ -461,6 +483,8 @@ async def generate_codes(
 @router.get("/subscription-codes", response_model=list[SubscriptionCodeDetail])
 async def list_codes(
     request: Request,
+    limit: int = Query(default=500, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
     session: AsyncSession = Depends(get_db),
 ):
@@ -468,7 +492,7 @@ async def list_codes(
     result = await session.execute(
         select(SubscriptionCode)
         .where(SubscriptionCode.doctor_id == did)
-        .order_by(SubscriptionCode.created_at.desc())
+        .order_by(SubscriptionCode.created_at.desc(), SubscriptionCode.id.desc()).limit(limit).offset(offset)
     )
     return result.scalars().all()
 
@@ -613,6 +637,8 @@ async def add_clinical_note(
 async def get_clinical_notes(
     patient_id: int,
     request: Request,
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
     session: AsyncSession = Depends(get_db),
 ):
@@ -628,7 +654,7 @@ async def get_clinical_notes(
     result = await session.execute(
         select(ClinicalNote)
         .where(ClinicalNote.doctor_id == did, ClinicalNote.patient_id == patient_id)
-        .order_by(ClinicalNote.created_at.desc())
+        .order_by(ClinicalNote.created_at.desc()).limit(limit).offset(offset)
     )
     return result.scalars().all()
 
@@ -1077,7 +1103,10 @@ async def browse_recipes(
             FoodItem.source.in_(["doctor", "doctor_global"]),
         )
     else:
-        stmt = select(FoodItem)
+        # Other doctors' private dishes, and dishes an admin turned down, stay with their author.
+        stmt = select(FoodItem).where(or_(
+            FoodItem.source.is_(None), FoodItem.source.notin_(["doctor", "rejected"]), FoodItem.doctor_id == did,
+        ))
 
     # Exclude soft-deleted (merged-away) dishes from the browsable pool --
     # data_review_dishes already filters this; this endpoint didn't.
@@ -1177,6 +1206,7 @@ async def assign_recipe(
         raise HTTPException(status_code=404, detail="Recipe not found or not accessible")
 
     updated_count = 0
+    updated_ids: list[int] = []
     failed_ids, unsafe = [], []
     for pid in dict.fromkeys(body.patient_ids):
         pat = (await session.execute(
@@ -1203,9 +1233,13 @@ async def assign_recipe(
         for combo in combos:
             if food.id not in {d.get("food_id") for d in combo.dishes or []}:
                 _set_combo_dishes(combo, [*(combo.dishes or []), dish])
-        updated_count += 1
+        updated_ids.append(pid)
 
     await session.flush()
+    for pid in updated_ids:
+        await log_action(session, actor_id=did, actor_role="doctor", action="assign_recipe",
+                         entity_type="patient", entity_id=pid, detail={"recipe_id": recipe_id})
+    updated_count = len(updated_ids)
     return {
         "message": f"Recipe assigned to {updated_count} patient(s)",
         "updated_count": updated_count,
@@ -1449,7 +1483,7 @@ Required format:
         clean = raw_text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         nutrition = _json.loads(clean)
     except (KeyError, _json.JSONDecodeError) as e:
-        raise HTTPException(status_code=502, detail=f"Failed to parse AI response: {e}")
+        raise HTTPException(status_code=502, detail="The AI answer could not be read. Please try again.")
 
     return {"ai_estimated": True, "source": "gemini", **nutrition}
 
@@ -1606,7 +1640,6 @@ async def record_patient_visit(
       - Subsequent visits beyond the grace window → charged (VISIT_CHARGE_INR)
       - Subsequent visits ≤ 15 days since last charge → FREE (follow-up grace)
     """
-    from ..services.audit_service import log_action
     did = _doctor_id(request)
 
     # Verify patient belongs to this doctor
@@ -1870,7 +1903,6 @@ async def approve_renewal(
     Doctor approves a single patient's renewal.
     Adds 30 days to the subscription; the next visit cycle starts when the current one ends.
     """
-    from ..services.audit_service import log_action
     did = _doctor_id(request)
     pat_result = await session.execute(
         select(Patient).where(Patient.id == patient_id, Patient.doctor_id == did)
@@ -1911,7 +1943,6 @@ async def approve_all_renewals(
     session: AsyncSession = Depends(get_db),
 ):
     """Bulk approve all pending renewal requests for this doctor's patients."""
-    from ..services.audit_service import log_action
     did = _doctor_id(request)
 
     result = await session.execute(
@@ -1980,7 +2011,8 @@ async def _regen_plan(patient: Patient, session: AsyncSession) -> tuple[bool, st
         await DietPlanService().create_plan(build_user_data(patient), session)
         return True, ""
     except PlanGenerationError as exc:
-        return False, str(exc)
+        logging.getLogger(__name__).error("No new plan for patient %s: %s", patient.id, exc)
+        return False, "No plan fits these settings. The old plan stays."
 
 
 async def _get_prefs_for_patient(patient_id: int, session: AsyncSession) -> tuple[list, list]:

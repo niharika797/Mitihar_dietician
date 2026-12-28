@@ -1118,7 +1118,7 @@ async def reset_password(
 
     # Update password and consume (delete) the token atomically.
     # Setting password_changed_at invalidates all tokens issued before this moment (T1-7).
-    new_hash = get_password_hash(body.new_password)
+    new_hash = await asyncio.to_thread(get_password_hash, body.new_password)
     await session.execute(
         sa_update(PatientModel)
         .where(PatientModel.id == prt.patient_id)

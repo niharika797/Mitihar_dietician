@@ -77,6 +77,11 @@ _ONBOARDING_EXCLUSIONS = (
     f"{settings.API_V1_STR}/patients/doctors",
     f"{settings.API_V1_STR}/patients/request-doctor",
     f"{settings.API_V1_STR}/patients/tour-complete",
+    # What a patient without an active plan needs to get one again, and to answer a visit already made.
+    f"{settings.API_V1_STR}/patients/request-status",
+    f"{settings.API_V1_STR}/patients/request-renewal",
+    f"{settings.API_V1_STR}/patients/my-visit",
+    f"{settings.API_V1_STR}/patients/pending-visits",
 )
 
 
@@ -195,6 +200,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # the login button to steal credentials.
         response.headers["X-Frame-Options"] = "DENY"
 
+        # Browsers then refuse plain HTTP for a year. Not on localhost, which has no HTTPS.
+        if settings.ENVIRONMENT != "development":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+
         # Legacy XSS filter — modern browsers use CSP, but this covers older ones
         response.headers["X-XSS-Protection"] = "1; mode=block"
 
@@ -283,24 +292,16 @@ class AdminIPWhitelistMiddleware(BaseHTTPMiddleware):
                 )
                 allowed_ips = result.scalar_one_or_none()
 
-            # If allowed_ips is empty or None, whitelisting is disabled
-            if not allowed_ips:
-                return await call_next(request)
-
-            from .limiter import gcp_aware_key
-            client_ip = gcp_aware_key(request)
-            if client_ip not in allowed_ips:
-                return JSONResponse(
-                    status_code=403,
-                    content={
-                        "detail": "IP not whitelisted",
-                        "code": "IP_NOT_ALLOWED",
-                    },
-                )
         except Exception:
-            # If DB query fails, allow through — don't lock admins out
-            logging.getLogger(__name__).warning(
-                "IP whitelist check failed for admin %s — allowing through", admin_id
+            logging.getLogger(__name__).exception("IP whitelist check failed for admin %s", admin_id)
+            return JSONResponse(status_code=503, content={"detail": "Service unavailable. Please try again."})
+
+        # An empty list means whitelisting is off.
+        from .limiter import gcp_aware_key
+        if allowed_ips and gcp_aware_key(request) not in allowed_ips:
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "IP not whitelisted", "code": "IP_NOT_ALLOWED"},
             )
 
         return await call_next(request)

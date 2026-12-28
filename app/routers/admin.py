@@ -1,3 +1,4 @@
+import asyncio
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -16,6 +17,7 @@ from ..models.db_models import (
 )
 from ..services.dish_safety import dish_contents, label_problem
 from ..services.dish_service import normalize_dish_name, canonical_collision
+from ..services.erasure_service import erase_patient
 from ..services.refresh_token_service import revoke_user
 from ..services.token_service import VISIT_CHARGE_INR, disconnect_patients, renew, set_subscription
 from ..schemas.admin import (
@@ -41,7 +43,7 @@ async def create_doctor(
     """Create a new doctor account with hashed password."""
     doctor = Doctor(
         email=body.email,
-        hashed_password=get_password_hash(body.password),
+        hashed_password=await asyncio.to_thread(get_password_hash, body.password),
         name=body.name,
         phone=body.phone,
         specialization=body.specialization,
@@ -62,7 +64,6 @@ async def create_doctor(
         entity_type="doctor",
         entity_id=doctor.id,
         ip_address=request.client.host if request.client else None,
-        detail={"email": body.email, "name": body.name},
     )
     return doctor
 
@@ -71,11 +72,13 @@ async def create_doctor(
 
 @router.get("/doctors", response_model=list[DoctorAdminView])
 async def list_doctors(
+    limit: int = Query(default=500, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
     admin: Admin = Depends(get_current_admin),
     session: AsyncSession = Depends(get_db),
 ):
     result = await session.execute(
-        select(Doctor).order_by(Doctor.created_at.desc())
+        select(Doctor).order_by(Doctor.created_at.desc(), Doctor.id.desc()).limit(limit).offset(offset)
     )
     return result.scalars().all()
 
@@ -95,7 +98,9 @@ async def update_doctor(
     if doctor is None:
         raise HTTPException(status_code=404, detail="Doctor not found")
 
-    updates = body.model_dump(exclude_none=True)
+    updates = body.model_dump(exclude_unset=True)
+    if updates.get("name") is None:  # every other field can be emptied
+        updates.pop("name", None)
     if updates:
         await session.execute(update(Doctor).where(Doctor.id == doctor_id).values(**updates))
         await session.flush()
@@ -110,7 +115,7 @@ async def update_doctor(
         entity_type="doctor",
         entity_id=doctor_id,
         ip_address=request.client.host if request.client else None,
-        detail=updates,
+        detail={"fields": sorted(updates)},
     )
     return doctor
 
@@ -616,7 +621,6 @@ async def delete_food_item(
 
 # ─── GET /api/v1/admin/billing ────────────────────────────────────────────
 
-from ..models.db_models import MealLog, ProgressLog, ClinicalNote, Recommendation as Rec
 
 
 @router.get("/billing")
@@ -674,7 +678,6 @@ async def billing_overview(
 
 # ─── DELETE /api/v1/admin/patients/{patient_id} ──────────────────────────
 
-from sqlalchemy import delete as sa_delete
 
 
 @router.delete("/patients/{patient_id}")
@@ -686,43 +689,14 @@ async def erase_patient_data(
 ):
     """
     DPDP Act compliance — right to erasure.
-    1. Anonymises PII (name, email, phone, etc.) but keeps the row for aggregate stats.
-    2. Hard-deletes all associated logs: MealLog, ProgressLog, ClinicalNote, Recommendation.
-    3. Audit-logs the action.
+    Removes everything about the patient except visit counts (see erase_patient) and audit-logs it.
     """
     patient_result = await session.execute(select(Patient).where(Patient.id == patient_id))
     patient = patient_result.scalars().first()
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    # 1. Anonymise PII
-    await session.execute(
-        update(Patient)
-        .where(Patient.id == patient_id)
-        .values(
-            name=f"erased_{patient_id}",
-            email=f"erased_{patient_id}@deleted.local",
-            phone=None,
-            food_allergies=[],
-            medical_conditions=[],
-            dietary_preferences=[],
-            eating_habits=[],
-            fasting_days=[],
-            health_goals=[],
-            occupation=None,
-            subscription_status="inactive",
-            is_active=False,
-        )
-    )
-
-    # 2. Hard-delete all associated data
-    await session.execute(sa_delete(MealLog).where(MealLog.patient_id == patient_id))
-    await session.execute(sa_delete(ProgressLog).where(ProgressLog.patient_id == patient_id))
-    await session.execute(sa_delete(ClinicalNote).where(ClinicalNote.patient_id == patient_id))
-    await session.execute(sa_delete(Rec).where(Rec.patient_id == patient_id))
-
-    await session.flush()
-
+    await erase_patient(session, patient_id)
     await log_action(
         session,
         actor_id=admin.id,
@@ -1032,28 +1006,7 @@ async def hard_delete_patient(
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    patient_email = patient.email  # capture before deletion for the response
-
-    # Delete all dependent rows first (FK order matters)
-    await session.execute(sa_delete(MealLog).where(MealLog.patient_id == patient_id))
-    await session.execute(sa_delete(ProgressLog).where(ProgressLog.patient_id == patient_id))
-    await session.execute(sa_delete(ClinicalNote).where(ClinicalNote.patient_id == patient_id))
-    await session.execute(sa_delete(Rec).where(Rec.patient_id == patient_id))
-    await session.execute(sa_delete(PatientVisit).where(PatientVisit.patient_id == patient_id))
-
-    # Nullify used_by_patient_id on any subscription codes this patient consumed
-    # so the code row itself stays (for billing audit) but the FK is cleaned up
-    from sqlalchemy import update as sa_update
-    await session.execute(
-        sa_update(SubscriptionCode)
-        .where(SubscriptionCode.used_by_patient_id == patient_id)
-        .values(used_by_patient_id=None)
-    )
-
-    # Now physically delete the patient row
-    await session.execute(sa_delete(Patient).where(Patient.id == patient_id))
-    await session.flush()
-
+    await erase_patient(session, patient_id, delete_row=True)
     await log_action(
         session,
         actor_id=admin.id,
@@ -1062,7 +1015,7 @@ async def hard_delete_patient(
         entity_type="patient",
         entity_id=patient_id,
         ip_address=request.client.host if request.client else None,
-        detail={"email": patient_email, "dev_only": True},
+        detail={"dev_only": True},
     )
     return {
         "message": f"Patient {patient_id} permanently deleted.",

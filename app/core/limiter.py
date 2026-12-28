@@ -12,6 +12,8 @@ from typing import List
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from limits import parse as _parse_limit
+from limits.storage import MemoryStorage
+from limits.strategies import FixedWindowRateLimiter
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 
@@ -125,7 +127,7 @@ def gcp_aware_key(request: Request) -> str:
     """
     Rate-limit key that is safe against X-Forwarded-For spoofing.
 
-    Only reads the leftmost XFF IP when the immediate TCP peer (request.client.host)
+    Only reads X-Forwarded-For when the immediate TCP peer (request.client.host)
     falls inside TRUSTED_PROXY_CIDR. In every other case the raw socket IP is used,
     which prevents an attacker from trivially rotating rate-limit buckets by sending
     arbitrary X-Forwarded-For headers from an untrusted network.
@@ -140,12 +142,12 @@ def gcp_aware_key(request: Request) -> str:
         try:
             addr = ipaddress.ip_address(client_host)
             if any(addr in net for net in _trusted_networks):
-                xff = request.headers.get("X-Forwarded-For", "")
-                if xff:
-                    # XFF is "client, proxy1, proxy2" — leftmost is the real client.
-                    leftmost = xff.split(",")[0].strip()
-                    if leftmost:
-                        return leftmost
+                # Each proxy appends the address it saw, so only the right end is trustworthy: anything
+                # further left may come from the caller. Take the last address that isn't one of our proxies.
+                # A load balancer that also appends its own address must have it in TRUSTED_PROXY_CIDR.
+                for hop in reversed(request.headers.get("X-Forwarded-For", "").split(",")):
+                    if hop.strip() and not any(ipaddress.ip_address(hop.strip()) in net for net in _trusted_networks):
+                        return hop.strip()
         except ValueError:
             pass  # unparseable client IP → fall through to raw socket
 
@@ -197,6 +199,9 @@ def rate_limited_response(seconds: int) -> JSONResponse:
     )
 
 
+_memory_limiter = FixedWindowRateLimiter(MemoryStorage())
+
+
 class RateLimitedError(Exception):
     """Raised by hit_key_limit(); main.py answers it with the same friendly 429 as a slowapi limit."""
 
@@ -209,7 +214,8 @@ def hit_key_limit(scope: str, identifier: str, limit: str) -> None:
     Count one attempt against `limit` (e.g. "10/15 minutes") for this identifier (an email).
     Same storage as the per-IP limits (Redis when REDIS_URL is set, memory otherwise), so the
     count is shared across servers when Redis is on. The email is hashed before it is used as a
-    key, so no address is stored in Redis. Fails open on storage errors, like the per-IP limits.
+    key, so no address is stored in Redis. If Redis is down, this server counts in its own memory:
+    these limits guard passwords and codes, so they must not switch off.
     Raises RateLimitedError when the limit is exceeded.
     """
     item = _parse_limit(limit)
@@ -219,10 +225,12 @@ def hit_key_limit(scope: str, identifier: str, limit: str) -> None:
             return
         reset_at = limiter.limiter.get_window_stats(item, scope, key)[0]
     except Exception as exc:
-        if _is_storage_error(exc):
-            _increment_fail_open(exc)
+        if not _is_storage_error(exc):
+            raise
+        _increment_fail_open(exc)
+        if _memory_limiter.hit(item, scope, key):
             return
-        raise
+        reset_at = _memory_limiter.get_window_stats(item, scope, key)[0]
     raise RateLimitedError(math.ceil(reset_at - time.time()))
 
 

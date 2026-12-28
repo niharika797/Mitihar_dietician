@@ -88,7 +88,10 @@ async def lifespan(app: FastAPI):
 
     yield
 
-app = FastAPI(title=settings.PROJECT_NAME, lifespan=lifespan)
+_dev = settings.ENVIRONMENT == "development"  # the API description is for developers, not for the internet
+app = FastAPI(
+    title=settings.PROJECT_NAME, lifespan=lifespan, openapi_url="/openapi.json" if _dev else None,
+)
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)  # type: ignore[arg-type]
 app.add_exception_handler(RateLimitedError, rate_limited_error_handler)  # type: ignore[arg-type]

@@ -2,10 +2,13 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..services.user_service import get_patient_by_email, refresh_body_numbers
+from ..services.audit_service import log_action
+from ..services.auth_service import google_identity
+from ..services.erasure_service import erase_patient
+from ..services.user_service import get_patient_by_email, profile_response, refresh_body_numbers
 from ..services.user_service import get_current_user, update_patient, get_patient_by_id
 from ..services.diet_plan_service import PLAN_FIELDS, DietPlanService, PlanGenerationError, build_user_data
 from ..services.progress_service import check_weight_update_allowed, log_weight
@@ -13,7 +16,7 @@ from ..models.db_models import Patient
 from ..schemas.user import UserUpdate
 from ..schemas.patients import PatientProfileResponse
 from ..core.database import get_db
-from ..core.limiter import limiter
+from ..core.limiter import hit_key_limit, limiter
 from ..core.security import verify_password
 
 router = APIRouter()
@@ -22,9 +25,11 @@ logger = logging.getLogger(__name__)
 
 @router.get("/me", response_model=PatientProfileResponse)
 @limiter.limit("100/minute")
-async def get_user_profile(request: Request, current_user: Patient = Depends(get_current_user)):
+async def get_user_profile(
+    request: Request, current_user: Patient = Depends(get_current_user), session: AsyncSession = Depends(get_db),
+):
     """Get current user full profile — includes subscription, token, disclaimer status."""
-    return current_user
+    return await profile_response(session, current_user)
 
 
 @router.get("/bmi")
@@ -47,7 +52,7 @@ async def update_user_profile(
     data = update_data.model_dump(exclude_unset=True)
     password = data.pop("current_password", None)
     if not data:
-        return current_user
+        return await profile_response(session, current_user)
 
     # Map schema field names to ORM column names. Only these two can be emptied; elsewhere null means "no change".
     field_map = {
@@ -94,26 +99,27 @@ async def update_user_profile(
             # Saved anyway. The old plan stays, and dishes that are now unsafe are hidden from it.
             logger.error("No new plan after profile update for patient %s", updated.id)
 
-    return updated
+    return await profile_response(session, updated)
 
 # ─── DELETE /api/v1/users/me ──────────────────────────────────────────────────
 #
 # Patient self-delete — right to erasure, initiated by the patient themselves.
-# Requires password confirmation to prevent accidental or unauthorised deletion.
-#
-# What happens:
-#   1. Password is verified against the stored bcrypt hash.
-#   2. PII is anonymised (name, email, phone, health arrays).
-#   3. All associated data is hard-deleted: MealLog, ProgressLog,
-#      ClinicalNote, Recommendation.
-#   4. The patient row itself is kept for aggregate stats but is fully anonymised.
-#      The original email is freed so the same address can be re-registered.
-#
-# Google OAuth patients cannot use this endpoint — they have no real password.
-# They should contact support for manual erasure.
+# Confirmed with the password, or with a fresh Google sign-in for accounts linked to Google.
+# erase_patient() removes everything except visit counts; the email can be used again.
+
+class NotificationPreferences(BaseModel):
+    """The switches on the app's Notifications screen. Unknown keys are dropped, not stored."""
+    model_config = ConfigDict(extra="ignore")
+    meal_reminders: bool | None = None
+    water_reminders: bool | None = None
+    plan_updates: bool | None = None
+    weight_log: bool | None = None
+    weekly_report: bool | None = None
+    promotions: bool | None = None
+
 
 class NotificationPreferencesBody(BaseModel):
-    preferences: dict
+    preferences: NotificationPreferences
 
 
 @router.get("/me/notification-preferences")
@@ -133,7 +139,7 @@ async def update_notification_preferences(
     """Merge incoming preference flags into the patient's notification_preferences JSONB."""
     from sqlalchemy import update as sa_update
 
-    merged = {**(current_user.notification_preferences or {}), **body.preferences}
+    merged = {**(current_user.notification_preferences or {}), **body.preferences.model_dump(exclude_none=True)}
     await session.execute(
         sa_update(Patient)
         .where(Patient.id == current_user.id)
@@ -144,7 +150,8 @@ async def update_notification_preferences(
 
 
 class DeleteAccountRequest(BaseModel):
-    password: str
+    password: str | None = None
+    google_id_token: str | None = None
 
 
 @router.delete("/me")
@@ -153,52 +160,19 @@ async def delete_my_account(
     current_user: Patient = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
-    from sqlalchemy import update as sa_update, delete as sa_delete
-    from ..models.db_models import MealLog, ProgressLog, ClinicalNote, Recommendation
+    hit_key_limit("delete-account", str(current_user.id), "5/15 minutes")
+    if body.google_id_token:
+        claims = await google_identity(body.google_id_token)
+        confirmed = claims is not None and current_user.google_id is not None and claims.get("sub") == current_user.google_id
+        problem = "That Google account doesn't match this one. Please try again."
+    else:
+        confirmed = await asyncio.to_thread(verify_password, body.password or "", current_user.hashed_password)
+        problem = "Incorrect password. Please try again."
+    if not confirmed:
+        raise HTTPException(status_code=401, detail=problem)
 
     patient_id = current_user.id
-
-    # ── Step 1: Reject Google OAuth accounts ─────────────────────────────
-    # Google patients have a random 64-char hex as their password — there is
-    # no real password to verify. Direct them to contact support instead.
-    if getattr(current_user, "google_id", None):
-        raise HTTPException(
-            status_code=400,
-            detail="This account uses Google Sign-In. Please contact support to delete it.",
-        )
-
-    # ── Step 2: Verify the password ───────────────────────────────────────
-    if not current_user.hashed_password or not verify_password(body.password, current_user.hashed_password):
-        raise HTTPException(
-            status_code=401,
-            detail="Incorrect password. Please try again.",
-        )
-
-    # ── Step 3: Anonymise PII ─────────────────────────────────────────────
-    await session.execute(
-        sa_update(Patient)
-        .where(Patient.id == patient_id)
-        .values(
-            name=f"erased_{patient_id}",
-            email=f"erased_{patient_id}@deleted.local",
-            phone=None,
-            food_allergies=[],
-            medical_conditions=[],
-            dietary_preferences=[],
-            eating_habits=[],
-            fasting_days=[],
-            health_goals=[],
-            occupation=None,
-            subscription_status="inactive",
-            is_active=False,
-        )
-    )
-
-    # ── Step 4: Cascade delete all associated data ────────────────────────
-    await session.execute(sa_delete(MealLog).where(MealLog.patient_id == patient_id))
-    await session.execute(sa_delete(ProgressLog).where(ProgressLog.patient_id == patient_id))
-    await session.execute(sa_delete(ClinicalNote).where(ClinicalNote.patient_id == patient_id))
-    await session.execute(sa_delete(Recommendation).where(Recommendation.patient_id == patient_id))
-
-    await session.flush()
+    await erase_patient(session, patient_id)
+    await log_action(session, actor_id=patient_id, actor_role="patient", action="delete_account",
+                     entity_type="patient", entity_id=patient_id)
     return {"message": "Account deleted successfully."}

@@ -7,6 +7,7 @@ Exports:
     get_current_user  (alias for get_current_patient — backward compat)
 """
 
+import asyncio
 from datetime import date
 from decimal import Decimal
 from typing import Optional
@@ -16,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.clock import age_on, local_today
 from ..core.security import verify_password, get_password_hash, get_current_patient
-from ..models.db_models import Patient
+from ..models.db_models import Doctor, Patient
+from ..schemas.patients import PatientProfileResponse
 from .meal_generator.calculations import calculate_bmi, calculate_bmr, calculate_tdee
 
 
@@ -41,7 +43,7 @@ async def create_patient(session: AsyncSession, *, data: dict) -> int:
 
     patient = Patient(
         email=data["email"],
-        hashed_password=get_password_hash(password),
+        hashed_password=await asyncio.to_thread(get_password_hash, password),
         name=data["name"],
         gender=data.get("gender", ""),
         height_cm=data.get("height", data.get("height_cm", 0)),
@@ -63,6 +65,14 @@ async def create_patient(session: AsyncSession, *, data: dict) -> int:
     session.add(patient)
     await session.flush()  # assigns patient.id
     return patient.id
+
+
+async def profile_response(session: AsyncSession, patient: Patient) -> PatientProfileResponse:
+    """The profile the app shows, with the doctor's name: the public list leaves out inactive doctors."""
+    profile = PatientProfileResponse.model_validate(patient)
+    if patient.doctor_id:
+        profile.doctor_name = await session.scalar(select(Doctor.name).where(Doctor.id == patient.doctor_id))
+    return profile
 
 
 async def get_patient_by_email(

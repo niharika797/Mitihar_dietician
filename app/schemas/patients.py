@@ -1,16 +1,15 @@
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 from typing import Optional, Literal
 from datetime import date, datetime
-from ..core.clock import local_today
-from .user import ActivityLevel, DietType, HealthCondition
+from .user import check_adult, ActivityLevel, DietType, HealthCondition
 from . import BoundedStrList
 
 class OnboardingRequest(BaseModel):
     date_of_birth:        date
     # T4-5: use enums/Literals — reject any value not in the allowed set
     gender:               Literal["Male", "Female", "Other"]
-    height_cm:            float          = Field(..., gt=0)
-    weight_kg:            float          = Field(..., gt=0)
+    height_cm:            float          = Field(..., ge=100, le=250)
+    weight_kg:            float          = Field(..., ge=25, le=300)
     activity_level:       ActivityLevel  = ActivityLevel.LIGHTLY_ACTIVE
     diet_type:            DietType       = DietType.VEGETARIAN
     region:               Literal["North", "South", "East", "West"] = "North"
@@ -27,7 +26,7 @@ class OnboardingRequest(BaseModel):
     sleep_hours:          float          = Field(default=7.0, ge=0, le=24)
     water_glasses:        int            = Field(default=8,   ge=0, le=30)
     nonveg_meals_per_week: int           = Field(default=0,   ge=0, le=21)
-    target_weight_kg:     Optional[float] = Field(default=None, gt=0, le=500)
+    target_weight_kg:     Optional[float] = Field(default=None, ge=25, le=300)
     occupation:           Optional[str]  = Field(default=None, max_length=100)
     # T4-5: enum for pace_preference
     pace_preference:      Literal["slow", "moderate", "fast"] = "moderate"
@@ -43,10 +42,8 @@ class OnboardingRequest(BaseModel):
 
     @field_validator("date_of_birth")
     @classmethod
-    def dob_must_be_past(cls, v):
-        if v >= local_today():
-            raise ValueError("date_of_birth must be a past date")
-        return v
+    def adults_only(cls, v):
+        return check_adult(v)
 
     @field_validator(
         "health_goals", "medical_conditions", "food_allergies",
@@ -86,6 +83,7 @@ class PatientProfileResponse(BaseModel):
     user_type: str
     subscription_status: str
     doctor_id: Optional[int]
+    doctor_name: Optional[str] = None
     date_of_birth: Optional[date]
     health_goals: list
     medical_conditions: list

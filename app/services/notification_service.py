@@ -16,10 +16,12 @@ Notification types:
 
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 _log = logging.getLogger(__name__)
 _firebase_app = None   # singleton — set by init_firebase()
+_sender = ThreadPoolExecutor(max_workers=2, thread_name_prefix="push")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -65,20 +67,16 @@ def send_push(
     title: str,
     body: str,
     data: Optional[dict] = None,
-) -> bool:
+) -> None:
     """
-    Send a single FCM push notification to a device token.
-
-    Returns True on success, False on any failure (token invalid, Firebase
-    unreachable, SDK not initialised). Never raises — caller should not need
-    to handle notification failures.
+    Queue one FCM push notification to a device token. Returns at once: sending is a slow
+    network call and would stop every other request. Failures are logged, never raised.
     """
-    if not fcm_token:
-        return False
-    if _firebase_app is None:
-        _log.debug("send_push called but Firebase is not initialised — skipping.")
-        return False
+    if fcm_token and _firebase_app is not None:
+        _sender.submit(_send, fcm_token, title, body, data)
 
+
+def _send(fcm_token: str, title: str, body: str, data: Optional[dict]) -> None:
     try:
         from firebase_admin import messaging
         message = messaging.Message(
@@ -92,21 +90,25 @@ def send_push(
         )
         response = messaging.send(message)
         _log.debug("FCM message sent: %s", response)
-        return True
     except Exception as exc:
-        _log.warning("FCM send failed (token=%s...): %s", fcm_token[:20], exc)
-        return False
+        _log.warning("FCM send failed (type=%s): %s", (data or {}).get("type"), exc)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Notification helpers — one per trigger event
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _wants_plan_updates(patient) -> bool:
+    return (getattr(patient, "notification_preferences", None) or {}).get("plan_updates", True)
+
+
 def notify_plan_ready(patient) -> None:
     """
     Called after onboarding auto-generation succeeds.
     Tells the patient their first meal plan is ready to view.
     """
+    if not _wants_plan_updates(patient):
+        return
     send_push(
         fcm_token=getattr(patient, "fcm_token", None),
         title="Your meal plan is ready! 🥗",
@@ -155,6 +157,8 @@ def notify_weekly_plan_approved(patient, doctor_name: str) -> None:
     """
     Called when a doctor approves a patient's weekly meal plan recommendation.
     """
+    if not _wants_plan_updates(patient):
+        return
     send_push(
         fcm_token=getattr(patient, "fcm_token", None),
         title="Your meal plan is ready 🥗",

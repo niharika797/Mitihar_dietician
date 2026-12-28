@@ -15,11 +15,11 @@ class CreateDoctorRequest(BaseModel):
     clinic_name:    Optional[str] = Field(default=None, max_length=200)
     city:           Optional[str] = Field(default=None, max_length=100)
 
-    @field_validator("name", "specialization", "clinic_name", "city", mode="before")
+    @field_validator("name", "phone", "specialization", "clinic_name", "city", mode="before")
     @classmethod
     def strip_text_fields(cls, v):
         if isinstance(v, str):
-            return v.strip()
+            return v.strip() or None  # an empty form field means "not given"
         return v
 
     @field_validator("password")
@@ -50,11 +50,11 @@ class UpdateDoctorRequest(BaseModel):
     city:           Optional[str] = Field(default=None, max_length=100)
     phone:          Optional[str] = Field(default=None, max_length=20, pattern=r"^\+?[\d\s\-\(\)]{7,20}$")
 
-    @field_validator("name", "specialization", "clinic_name", "city", mode="before")
+    @field_validator("name", "phone", "specialization", "clinic_name", "city", mode="before")
     @classmethod
     def strip_text_fields(cls, v):
         if isinstance(v, str):
-            return v.strip()
+            return v.strip() or None  # an empty form field means "not given"
         return v
 
 
@@ -135,6 +135,9 @@ class AdminPatientView(BaseModel):
     user_type: str
     doctor_id: Optional[int]
     bmi: Optional[float]
+    token_1: Optional[str]
+    token_1_active: Optional[bool]
+    token_1_expiry: Optional[datetime]
     created_at: datetime
     model_config = {"from_attributes": True}
 
