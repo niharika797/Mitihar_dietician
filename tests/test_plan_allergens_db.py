@@ -32,6 +32,7 @@ CASES = [([a], [], a) for a in MUST_NOT] + [
     (["Dairy / Lactose", "Gluten / Wheat"], [], "Gluten / Wheat"),
     ([], ["Celiac Disease"], "Gluten / Wheat"),
     (["milk products and nuts"], [], "Dairy / Lactose"),
+    (["dairy"], [], "Dairy / Lactose"),
 ]
 
 DIETS = ("Vegetarian", "Eggetarian", "Non-Vegetarian")

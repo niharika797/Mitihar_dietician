@@ -1,6 +1,6 @@
 # Current state (2026-12-28)
 
-Branch `fix/audit-2026-12`, local only, not pushed. Every audit item is fixed, held or waiting for a decision; see the
+Branch `fix/audit-2026-12`, local only, not pushed. Audit items are fixed, partly fixed, held or waiting for a decision; see the
 Status column in `AUDIT.md` (local file, never commit it).
 
 - Database head: `d5f9b3e7ca24`, applied to `mityahar_db`. Backup from before the changes: `mityahar_backup_20261228`.

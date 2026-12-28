@@ -234,7 +234,6 @@ export interface ShoppingItem {
   ingredient: string;
   quantity: number;
   unit: string;
-  category: string;
   at_home: boolean;
 }
 
