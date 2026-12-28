@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import date
@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from ..services.user_service import get_current_user
 from ..models.db_models import (
-    Patient, ProgressLog, Recommendation, WeeklyCombo,
+    Patient, Recommendation, WeeklyCombo,
     PatientDishPreferences, PatientMealChoice, PatientMealChoiceDish, FoodItem,
     RecipeIngredient, Ingredient, PatientPantry,
 )
@@ -19,8 +19,6 @@ from ..services.ingredient_habits import load_habits
 from ..core.database import get_db
 
 router = APIRouter()
-
-from ..core.limiter import limiter
 
 
 def _norm_name(s: str) -> str:
@@ -39,97 +37,6 @@ _PANTRY_IN_STOCK = or_(PatientPantry.quantity_g.is_(None), PatientPantry.quantit
 # displays by these, and the pantry deduction below scales ingredient grams by
 # the same factor, so a drift would silently mis-bill stock.
 BOWL_FACTORS: dict[str, float] = {"small": 0.75, "medium": 1.0, "large": 1.25}
-
-class CalorieReductionInput(BaseModel):
-    reduction_amount: int
-
-@router.post("/adjust")
-@limiter.limit("10/hour")
-async def adjust_meal_plan(
-    request: Request,
-    reduction: CalorieReductionInput,
-    current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
-):
-    """Adjust meal plan with rate limiting"""
-    try:
-        diet_service = DietPlanService()
-        
-        # Compute age (needed in user_data for meal generator's target calculations)
-        if current_user.date_of_birth:
-            today = date.today()
-            dob = current_user.date_of_birth
-            age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-        else:
-            age = 30
-
-        # Use stored TDEE from patient profile (set during onboarding)
-        # Fall back to on-the-fly calculation only if tdee not yet stored
-        if current_user.tdee:
-            total_calories = float(current_user.tdee)
-        else:
-            import logging
-            logging.getLogger(__name__).warning(
-                f"Patient {current_user.id} has no stored TDEE — falling back to calculation"
-            )
-            from ..services.meal_generator.calculations import calculate_bmr, calculate_tdee
-            bmr = calculate_bmr(
-                current_user.gender,
-                float(current_user.weight_kg),
-                float(current_user.height_cm),
-                age,
-            )
-            total_calories = calculate_tdee(bmr, current_user.activity_level)
-        
-        # Apply yesterday's stored calorie adjustment (surplus/deficit carry-over)
-        # Positive adjustment = patient ate less than TDEE → allow more today
-        # Negative adjustment = patient ate more than TDEE → reduce today
-        from datetime import timedelta
-        yesterday = date.today() - timedelta(days=1)
-        adj_result = await session.execute(
-            select(ProgressLog.calorie_adjustment).where(
-                ProgressLog.patient_id == current_user.id,
-                ProgressLog.log_date == yesterday,
-            )
-        )
-        adj_row = adj_result.scalar()
-        prior_adjustment = float(adj_row) if adj_row is not None else 0.0
-
-        # Apply reduction + prior adjustment, floor at 800 kcal
-        target_calories = max(
-            total_calories - reduction.reduction_amount + prior_adjustment,
-            800.0,
-        )
-
-        # Prepare user data dictionary with all required fields
-        user_data = {
-            "id": str(current_user.id),
-            "email": current_user.email,
-            "name": current_user.name,
-            "gender": current_user.gender,
-            "height": float(current_user.height_cm),
-            "weight": float(current_user.weight_kg),
-            "activity_level": current_user.activity_level,
-            "diet": current_user.diet_type,
-            "health_condition": current_user.health_condition or "Healthy",
-            "region": current_user.region or "North",
-            "target_calories": target_calories,
-            "food_allergies": current_user.food_allergies or [],
-            "age": age,
-        }
-        
-        # Generate new plan with adjusted calories
-        new_plan = await diet_service.generate_diet_plan(user_data, session)
-        await diet_service.store_diet_plan(new_plan, session=session)
-        
-        return {
-            "message": "Meal plan adjusted successfully",
-            "new_target_calories": target_calories,
-            "plan": new_plan
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
 
 # ─── GET /api/v1/meal-plan/week ──────────────────────────────────────────
 

@@ -2,6 +2,7 @@
 Diet-plan service — PostgreSQL via AsyncSession + Recommendation ORM.
 """
 
+import logging
 from typing import Dict, Optional
 from datetime import datetime, date
 
@@ -9,12 +10,143 @@ from sqlalchemy import select, insert as sa_insert, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..schemas.diet_plan import DietPlanResponse as DietPlan
-from ..models.db_models import Recommendation, WeeklyCombo, Ingredient
+from ..models.db_models import Patient, Recommendation, WeeklyCombo, Ingredient
 from .ingredient_habits import load_habits
 from .meal_generator.meal_generator import meal_generator
 
+logger = logging.getLogger(__name__)
+
+EXPECTED_MEAL_COUNT = 7 * 3  # 7 days × 3 meal types (Breakfast, Lunch, Dinner) — v1 only
+EXPECTED_COMBO_COUNT = 7 * 3 * 4  # 7 days × 3 meal types × 4 combos/slot (PD-1) — v2
+
+
+def validate_plan(diet_plan: DietPlan, user_diet: str) -> str | None:
+    """
+    Validates a generated DietPlan against the required structure.
+    Returns None if valid, or an error string describing the failure.
+
+    R-2: dispatches on generation_version. v2 plans carry their dishes in
+    `combos` (meals is always [] for v2) — validate combo count/shape instead
+    of the old per-meal checks.
+    """
+    checklist = getattr(diet_plan, "ingredient_checklist", None) or []
+    if not checklist:
+        return "ingredient_checklist is empty"
+
+    if getattr(diet_plan, "generation_version", 1) == 2:
+        return _validate_generated_combos(diet_plan, user_diet)
+
+    meals = getattr(diet_plan, "meals", None) or []
+
+    # 1. Must have exactly 21 meals (7 days × 3 meal types × 1 option)
+    if len(meals) != EXPECTED_MEAL_COUNT:
+        return f"Expected {EXPECTED_MEAL_COUNT} meals, got {len(meals)}"
+
+    # 2. Every meal must have a Date field
+    missing_date = [i for i, m in enumerate(meals) if not m.get("Date")]
+    if missing_date:
+        return f"Meals at indices {missing_date[:5]} are missing the 'Date' field"
+
+    # 3. Diet-type constraint validation
+    diet_lower = user_diet.lower().strip()
+    if diet_lower == "vegetarian":
+        non_veg_meals = [m for m in meals if "Vegetarian" not in str(m)]
+        if non_veg_meals:
+            return f"{len(non_veg_meals)} meals do not contain 'Vegetarian' in their data"
+    elif diet_lower in ["non-vegetarian", "non vegetarian", "non_vegetarian"]:
+        has_non_veg = any(
+            "Non-Vegetarian" in str(m) or "Non-Veg" in str(m) or "Non Vegetarian" in str(m)
+            for m in meals
+        )
+        if not has_non_veg:
+            return "No Non-Vegetarian meals found for non-vegetarian user"
+
+    return None  # All checks passed
+
+
+def _validate_generated_combos(diet_plan: DietPlan, user_diet: str) -> str | None:
+    """v2 structural validation — combos replace meals (R-2)."""
+    combos = getattr(diet_plan, "combos", None) or []
+
+    # 1. Must have exactly 84 combo rows (7 days × 3 meal types × 4 combos)
+    if len(combos) != EXPECTED_COMBO_COUNT:
+        return f"Expected {EXPECTED_COMBO_COUNT} combos, got {len(combos)}"
+
+    # 2. Every combo must have a slot_date and at least one dish
+    missing_date = [i for i, c in enumerate(combos) if not c.get("slot_date")]
+    if missing_date:
+        return f"Combos at indices {missing_date[:5]} are missing 'slot_date'"
+    empty_dishes = [i for i, c in enumerate(combos) if not c.get("dishes")]
+    if empty_dishes:
+        return f"Combos at indices {empty_dishes[:5]} have no dishes"
+
+    # 3. Diet-type constraint validation — inspect dish.diet_type, not meal text
+    all_dish_diets = {
+        d.get("diet_type") for c in combos for d in c.get("dishes", [])
+    }
+    diet_lower = user_diet.lower().strip()
+    if diet_lower == "vegetarian":
+        non_veg = all_dish_diets - {"Vegetarian"}
+        if non_veg:
+            return f"Vegetarian user's plan contains non-Vegetarian dishes: {non_veg}"
+    elif diet_lower in ["non-vegetarian", "non vegetarian", "non_vegetarian"]:
+        if "Non-Vegetarian" not in all_dish_diets and "Eggetarian" not in all_dish_diets:
+            return "No Non-Vegetarian/Eggetarian dishes found for non-vegetarian user"
+
+    return None  # All checks passed
+
+
+class PlanGenerationError(Exception):
+    """No complete plan could be made. Nothing was saved."""
+
+
+# A change to one of these changes which foods are allowed, so the plan is made again.
+PLAN_FIELDS = ("diet_type", "health_condition", "region", "food_allergies", "medical_conditions")
+
+
+def build_user_data(patient: Patient) -> dict:
+    """Everything the generator needs to know about a patient. The only place that builds it."""
+    dob, today = patient.date_of_birth, date.today()
+    return {
+        "id": str(patient.id),
+        "gender": patient.gender or "Other",
+        "height": float(patient.height_cm),
+        "weight": float(patient.weight_kg),
+        "age": today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day)) if dob else 30,
+        "activity_level": patient.activity_level or "LA",
+        "diet": patient.diet_type or "Vegetarian",
+        "health_condition": patient.health_condition or "Healthy",
+        "region": patient.region or "North",
+        "health_goals": list(patient.health_goals or []),
+        "pace_preference": patient.pace_preference,
+        "medical_conditions": list(patient.medical_conditions or []),
+        "food_allergies": list(patient.food_allergies or []),
+    }
+
 
 class DietPlanService:
+
+    async def create_plan(self, user_data: Dict, session: AsyncSession) -> DietPlan:
+        """
+        Make, check and save a new plan. The one way a plan gets into the database.
+
+        Calls for the same patient wait for each other until commit, so two plans can never be
+        active together. Works inside a savepoint: on failure the caller's own changes and the
+        old plan are untouched, and PlanGenerationError is raised.
+        """
+        await session.execute(select(sa_func.pg_advisory_xact_lock(int(user_data["id"]))))
+        for attempt in range(1, 4):
+            try:
+                async with session.begin_nested():
+                    plan = await self.generate_diet_plan(user_data, session)
+                    if problem := validate_plan(plan, user_data["diet"]):
+                        raise PlanGenerationError(problem)
+                    await self.store_diet_plan(plan, session=session)
+                    return plan
+            except Exception as exc:
+                logger.warning("Plan attempt %s/3 for patient %s failed: %s", attempt, user_data["id"], exc,
+                               exc_info=not isinstance(exc, PlanGenerationError))
+        raise PlanGenerationError("no valid plan after 3 attempts")
 
     # ------------------------------------------------------------------
     # Generation (unchanged — delegates to meal_generator)
@@ -145,43 +277,6 @@ class DietPlanService:
             ingredient_checklist=rec.ingredient_checklist or [],
             version=rec.version or 1,
         )
-
-    async def update_diet_plan(self, patient_id_str: str, updated_plan: DietPlan, *, session: AsyncSession) -> bool:
-        """Update the active recommendation's meals and checklist."""
-        result = await session.execute(
-            select(Recommendation)
-            .where(
-                Recommendation.patient_id == int(patient_id_str),
-                Recommendation.is_active == True,
-            )
-            .order_by(Recommendation.created_at.desc())
-            .limit(1)
-        )
-        rec = result.scalars().first()
-        if rec is None:
-            return False
-        rec.meals = updated_plan.meals
-        rec.ingredient_checklist = updated_plan.ingredient_checklist
-        await session.flush()
-        return True
-
-    async def delete_diet_plan(self, patient_id_str: str, *, session: AsyncSession) -> bool:
-        """Soft-delete: set is_active = false on the current recommendation."""
-        result = await session.execute(
-            select(Recommendation)
-            .where(
-                Recommendation.patient_id == int(patient_id_str),
-                Recommendation.is_active == True,
-            )
-            .order_by(Recommendation.created_at.desc())
-            .limit(1)
-        )
-        rec = result.scalars().first()
-        if rec is None:
-            return False
-        rec.is_active = False
-        await session.flush()
-        return True
 
     async def get_plan_history(
         self,

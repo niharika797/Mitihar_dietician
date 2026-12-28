@@ -22,6 +22,20 @@ def calculate_tdee(bmr: float, activity_level: str) -> float:
     }
     return bmr * multipliers.get(activity_level, 1.2)
 
+# kcal a day below energy use, by the pace the patient picked
+PACE_DEFICIT = {"slow": 250, "moderate": 400, "fast": 600}
+
+
+def daily_energy_target(tdee: float, bmi: float, gender: str, goals: Optional[list], pace: Optional[str]) -> float:
+    """What the patient should eat in a day. Only a weight-loss goal lowers it, and never for someone
+    underweight or below 1200 kcal (1500 for men). A TDEE already under that floor is left alone."""
+    wants_loss = any(str(g).lower().replace(" ", "_") == "weight_loss" for g in goals or [])
+    if not wants_loss or bmi < 18.5:
+        return tdee
+    floor = 1500 if gender.lower() == "male" else 1200
+    return min(tdee, max(tdee - PACE_DEFICIT.get(pace or "moderate", 400), floor))
+
+
 def calculate_macronutrients(
     tdee: float,
     health_condition: Optional[str] = None,

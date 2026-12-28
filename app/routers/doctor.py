@@ -27,6 +27,8 @@ from ..models.db_models import (
     WeeklyCombo, Ingredient, RecipeIngredient,
     DataChangeRequest, DataChangeAuditLog,
 )
+from ..services.diet_plan_service import DietPlanService, PlanGenerationError, build_user_data
+from ..services.dish_safety import unsafe_for_plan
 from ..services.dish_service import normalize_dish_name, find_reusable_dish, get_assignable_dish
 from ..services.weekly_summary_service import compute_weekly_summary
 from ..services.notification_service import notify_weekly_plan_approved, notify_visit_flagged
@@ -440,21 +442,9 @@ async def accept_request(
     patient = pat_result.scalars().first()
 
     if patient and patient.height_cm and patient.weight_kg and float(patient.height_cm) > 0:
-        import logging as _log
-        _logger = _log.getLogger(__name__)
-        try:
-            from ..services.diet_plan_service import DietPlanService
-            diet_service = DietPlanService()
-
-            user_data = _build_meal_config_user_data(patient)
-            existing_plan = await diet_service.get_diet_plan(str(patient.id), session=session)
-            if existing_plan is None:
-                diet_plan = await diet_service.generate_diet_plan(user_data, session)
-                await diet_service.store_diet_plan(diet_plan, session=session)
-                _logger.info(f"Auto-generated diet plan for patient {patient.id} on doctor acceptance")
-        except Exception as exc:
-            _logger.error(f"Diet plan auto-gen failed on accept for patient {req.patient_id}: {exc}", exc_info=True)
-            # Non-blocking — patient can generate from the app
+        # Never blocks accepting: if this fails, the patient can generate from the app.
+        if await DietPlanService().get_diet_plan(str(patient.id), session=session) is None:
+            await _regen_plan(patient, session)
 
     # ── FCM: notify patient that doctor accepted ──────────────────────────
     try:
@@ -1360,7 +1350,7 @@ async def swap_weekly_combo(
         )
     )
     excluded_ids = {
-        d["food_id"] for sib in siblings_result.scalars().all() for d in (sib.dishes or [])
+        d["food_id"] for sib in siblings_result.scalars().all() for d in (sib.dishes or []) if d.get("food_id")
     }
 
     old_dishes = list(combo.dishes or [])
@@ -1381,23 +1371,18 @@ async def swap_weekly_combo(
     patient_avoid_tags = frozenset(get_avoid_tags(conditions))
     patient_prefer_tags = frozenset(get_prefer_tags(conditions))
 
-    raw_allergies = pat.food_allergies or []
-    allergies = frozenset(
-        a.strip().lower() for a in raw_allergies if a.strip().lower() not in ("", "none")
-    )
-
     pref_result = await session.execute(
         select(PatientDishPreferences).where(PatientDishPreferences.patient_id == patient_id)
     )
     prefs = pref_result.scalars().all()
     pinned_food_ids = {p.food_item_id for p in prefs if p.preference_type == "pin"}
     blocked_food_ids = {p.food_item_id for p in prefs if p.preference_type == "block"}
+    blocked_food_ids |= await unsafe_for_plan(session, build_user_data(pat))
 
     new_dishes, ok = await meal_generator._fill_slot_dishes(
         session, slots, query_diet, pat.region, combo.meal_type, pat.health_condition or "Healthy",
         meal_target,
         set(), set(), excluded_ids,
-        allergies=allergies,
         blocked_food_ids=frozenset(blocked_food_ids),
         patient_avoid_tags=patient_avoid_tags,
         patient_prefer_tags=patient_prefer_tags,
@@ -2798,37 +2783,12 @@ _DEFAULT_MEAL_SPLIT = {"Breakfast": 25, "Lunch": 35, "Dinner": 25}
 _BUFFER_PCT = 15
 
 
-def _build_meal_config_user_data(patient: Patient) -> dict:
-    age = _calculate_age(patient.date_of_birth)
-    return {
-        "id": str(patient.id),
-        "email": patient.email,
-        "name": patient.name,
-        "gender": patient.gender or "Other",
-        "height": float(patient.height_cm),
-        "weight": float(patient.weight_kg),
-        "activity_level": patient.activity_level or "LA",
-        "diet": patient.diet_type or "Vegetarian",
-        "health_condition": patient.health_condition or "Healthy",
-        "region": patient.region or "North",
-        "nonveg_meals_per_week": patient.nonveg_meals_per_week or 3,
-        "health_goals": list(patient.health_goals or []),
-        "medical_conditions": list(patient.medical_conditions or []),
-        "food_allergies": list(patient.food_allergies or []),
-        "age": age,
-    }
-
-
 async def _regen_plan(patient: Patient, session: AsyncSession) -> tuple[bool, str]:
-    """Generate + store a new plan. Rolls back partial writes on failure. Never raises."""
+    """Generate + store a new plan. On failure the old plan stays. Never raises."""
     try:
-        from ..services.diet_plan_service import DietPlanService
-        svc = DietPlanService()
-        plan = await svc.generate_diet_plan(_build_meal_config_user_data(patient), session)
-        await svc.store_diet_plan(plan, session=session)
+        await DietPlanService().create_plan(build_user_data(patient), session)
         return True, ""
-    except Exception as exc:
-        await session.rollback()
+    except PlanGenerationError as exc:
         return False, str(exc)
 
 

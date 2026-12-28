@@ -1,3 +1,4 @@
+import logging
 from datetime import date, datetime, timezone, timedelta
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import select, update
@@ -16,6 +17,7 @@ from ..schemas.patients import (
     ActivationResponse, RespondVisitRequest
 )
 from ..schemas.doctor import FLAG_VISIT_REASONS
+from ..services.diet_plan_service import PLAN_FIELDS, DietPlanService, build_user_data
 from ..services.meal_generator.calculations import (
     calculate_bmr, calculate_tdee, calculate_bmi,
 )
@@ -25,6 +27,7 @@ from ..services.token_service import (
 )
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 # Background plan-generation tasks keep a strong reference here so the event
 # loop can't GC them mid-run (asyncio only holds a weak reference otherwise).
@@ -40,37 +43,29 @@ def _derive_age(dob: date) -> int:
 
 # ─── POST /api/v1/patients/onboarding ─────────────────────────────────────
 
-async def _generate_plan_background(patient_id: int, user_data: dict, age: int) -> None:
-    import logging
-    _log = logging.getLogger(__name__)
+async def _generate_plan_background(patient_id: int, user_data: dict, replace: bool) -> None:
     from ..core.database import AsyncSessionLocal
     async with AsyncSessionLocal() as bg_session:
         try:
-            from ..services.diet_plan_service import DietPlanService
-            diet_service = DietPlanService()
-            existing = await diet_service.get_diet_plan(str(patient_id), session=bg_session)
-            if existing is None:
-                diet_plan = await diet_service.generate_diet_plan(user_data, bg_session)
-                await diet_service.store_diet_plan(diet_plan, session=bg_session)
-                await bg_session.commit()
-                _log.info(f"Background: diet plan generated for patient {patient_id}")
-                try:
-                    from ..services.notification_service import notify_plan_ready
-                    from sqlalchemy import select as _select
-                    from ..models.db_models import Patient as _Patient
-                    result = await bg_session.execute(_select(_Patient).where(_Patient.id == patient_id))
-                    pt = result.scalars().first()
-                    if pt:
-                        notify_plan_ready(pt)
-                except Exception as notif_exc:
-                    _log.debug(f"notify_plan_ready failed silently: {notif_exc}")
-        except Exception as exc:
-            _log.error(f"Background plan generation failed for patient {patient_id}: {exc}", exc_info=True)
+            service = DietPlanService()
+            if not replace and await service.get_diet_plan(str(patient_id), session=bg_session) is not None:
+                return
+            await service.create_plan(user_data, bg_session)
+            await bg_session.commit()
+        except Exception:
+            logger.exception("Background plan generation failed for patient %s", patient_id)
+            return
+        try:
+            from ..services.notification_service import notify_plan_ready
+            if pt := await bg_session.get(Patient, patient_id):
+                notify_plan_ready(pt)
+        except Exception as notif_exc:
+            logger.debug("notify_plan_ready failed: %s", notif_exc)
 
 
-async def _launch_plan_background(patient_id: int, user_data: dict, age: int) -> None:
+async def _launch_plan_background(patient_id: int, user_data: dict, replace: bool) -> None:
     import asyncio as _asyncio
-    task = _asyncio.create_task(_generate_plan_background(patient_id, user_data, age))
+    task = _asyncio.create_task(_generate_plan_background(patient_id, user_data, replace))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
 
@@ -88,6 +83,7 @@ async def onboard_patient(
     Complete patient profile. Calculates and STORES bmi, bmr, tdee on the row.
     Idempotent — re-calling this overwrites previous onboarding data.
     """
+    before = {f: getattr(patient, f) for f in PLAN_FIELDS}
     age = _derive_age(body.date_of_birth)
 
     bmr = calculate_bmr(
@@ -167,24 +163,9 @@ async def onboard_patient(
             await session.flush()
     # ── Schedule plan generation as a background task ────────────────────
     # Runs AFTER the 200 response is sent — the client never waits for it.
-    user_data = {
-        "id": str(updated.id),
-        "email": updated.email,
-        "name": updated.name,
-        "gender": updated.gender,
-        "height": float(updated.height_cm or 0),
-        "weight": float(updated.weight_kg or 0),
-        "activity_level": updated.activity_level,
-        "diet": updated.diet_type,
-        "health_condition": updated.health_condition or "Healthy",
-        "region": updated.region or "North",
-        "nonveg_meals_per_week": updated.nonveg_meals_per_week or 3,
-        "food_allergies": updated.food_allergies or [],
-        "health_goals": list(updated.health_goals or []),
-        "medical_conditions": list(updated.medical_conditions or []),
-        "age": age,
-    }
-    background_tasks.add_task(_launch_plan_background, updated.id, user_data, age)  # async task, returns immediately
+    # Onboarding again with different allergies, conditions or diet replaces the current plan.
+    changed = any(getattr(updated, f) != before[f] for f in PLAN_FIELDS)
+    background_tasks.add_task(_launch_plan_background, updated.id, build_user_data(updated), changed)
 
     return updated
 

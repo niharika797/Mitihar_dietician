@@ -1086,3 +1086,21 @@ class RefreshToken(Base):
         Index("idx_refresh_tokens_user", "role", "user_id"),
         Index("idx_refresh_tokens_expires", "expires_at"),
     )
+
+
+# ---------------------------------------------------------------------------
+# What a doctor said a dish contains
+# ---------------------------------------------------------------------------
+
+class DishAllergens(Base):
+    """
+    The doctor's answer to "does it contain any of these?" for a dish they added. `allergens` holds
+    names from dish_safety.ALLERGEN_GROUPS; an empty list means "none of them". No row means nobody
+    was asked. Kept apart from food_items.avoid_tags, which the tagging scripts rewrite.
+    """
+    __tablename__ = "dish_allergens"
+
+    food_item_id: Mapped[int] = mapped_column(Integer, ForeignKey("food_items.id", ondelete="CASCADE"), primary_key=True)
+    allergens: Mapped[list] = mapped_column(JSONB, nullable=False)
+    confirmed_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("doctors.id", ondelete="SET NULL"), nullable=True)
+    confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

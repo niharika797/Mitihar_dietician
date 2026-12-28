@@ -1,18 +1,19 @@
 import logging
 import random
 from datetime import datetime, timedelta
-from typing import Dict, Optional, Sequence
+from typing import Dict, Optional
 import pandas as pd
 import numpy as np
 from pydantic import BaseModel
 
-from sqlalchemy import select, case as sa_case, func as sa_func, or_, not_, false, exists
+from sqlalchemy import ARRAY, Integer, all_, bindparam, select, case as sa_case, func as sa_func, or_, not_, false, exists
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.models.db_models import MealTemplate, FoodItem, PatientMealConfig, PatientDishPreferences, RecipeIngredient
+from ..dish_safety import unsafe_for_plan
 from .tag_utils import get_avoid_tags, get_prefer_tags
-from .calculations import calculate_bmi, calculate_bmr, calculate_tdee, calculate_macronutrients
+from .calculations import calculate_bmi, calculate_bmr, calculate_tdee, calculate_macronutrients, daily_energy_target
 
 logger = logging.getLogger(__name__)
 
@@ -52,19 +53,19 @@ def is_staple(name: str) -> bool:
     n = " ".join(str(name).strip().lower().split())
     return any(s in n for s in PANTRY_STAPLES)
 
-# Eager-load option for any FoodItem query whose rows reach _build_dish_ingredients
-# or _is_allergenic — both read .recipe_ingredients, which cannot lazy-load under
-# the async session (MissingGreenlet).
+# Eager-load option for any FoodItem query whose rows reach _build_dish_ingredients,
+# which reads .recipe_ingredients: it cannot lazy-load under the async session
+# (MissingGreenlet).
 LOAD_RECIPE_INGREDIENTS = selectinload(FoodItem.recipe_ingredients).selectinload(
     RecipeIngredient.ingredient
 )
 
 
-def compute_meal_targets(tdee: float, split: Dict[str, float]) -> Dict[str, float]:
-    """Per-meal kcal targets from FULL TDEE. The split fractions sum to 0.85;
-    the remaining 15% of TDEE is the passive buffer, applied exactly once here.
-    Do NOT pre-discount tdee before calling (that double-applies the buffer)."""
-    return {meal: tdee * pct for meal, pct in split.items()}
+def compute_meal_targets(energy: float, split: Dict[str, float]) -> Dict[str, float]:
+    """Per-meal kcal targets from the patient's full daily energy target. The split fractions sum to 0.85;
+    the remaining 15% is the passive buffer, applied exactly once here.
+    Do NOT pre-discount the target before calling (that double-applies the buffer)."""
+    return {meal: energy * pct for meal, pct in split.items()}
 
 # ── Session 22B: one-pot meal variant (Lunch/Dinner only) ─────────────────────
 ONE_POT_PROBABILITY = 0.40
@@ -147,14 +148,19 @@ class MealGenerator:
         health_sub_goal = raw_goals[0].lower().replace(" ", "_") if raw_goals else None
         # medical_conditions: passed through for PCOS / Thyroid macro overrides
         medical_conditions = user_data.get("medical_conditions") or []
+        # What the patient should eat: their energy use, less a safe deficit if they want to lose weight.
+        energy = daily_energy_target(
+            tdee, bmi, gender, raw_goals, user_data.get("pace_preference"),
+        )
         protein, carbs, fiber, fat = calculate_macronutrients(
-            tdee, meal_plan_purchased, health_sub_goal, medical_conditions
+            energy, meal_plan_purchased, health_sub_goal, medical_conditions
         )
 
         return {
             "bmi": bmi,
             "bmr": bmr,
             "tdee": tdee,
+            "energy": energy,
             "protein": protein,
             "carbs": carbs,
             "fiber": fiber,
@@ -194,11 +200,13 @@ class MealGenerator:
             pinned_food_ids = set()
             blocked_food_ids = set()
 
-        _conditions = user_data.get("medical_conditions") or []
+        # Read by key on purpose: a caller that forgets either one must fail, not plan without it.
+        _conditions = user_data["medical_conditions"] or []
+        blocked_food_ids |= await unsafe_for_plan(session, user_data)
         patient_avoid_tags = frozenset(get_avoid_tags(_conditions))
         patient_prefer_tags = frozenset(get_prefer_tags(_conditions))
 
-        meal_targets_calc = compute_meal_targets(targets["tdee"], split)
+        meal_targets_calc = compute_meal_targets(targets["energy"], split)
 
         ctx = MealPlanTargets(
             targets=targets,
@@ -246,17 +254,6 @@ class MealGenerator:
         nonveg_combo_count = 2 if diet_type == "Non-Vegetarian" else 0
         if nonveg_combo_count:
             logger.info(f"Non-veg mix: {nonveg_combo_count}/4 combos per slot")
-
-        # ── Allergy filtering: build lowercase set from patient's food_allergies ──
-        raw_allergies: list = user_data.get("food_allergies") or []
-        # Normalise: skip "none" / "None" — means patient has no allergies
-        allergies: frozenset[str] = frozenset(
-            a.strip().lower()
-            for a in raw_allergies
-            if a.strip().lower() not in ("", "none")
-        )
-        if allergies:
-            logger.info(f"Allergy filter active for patient {user_data.get('id')}: {allergies}")
 
         # Template defines the slot STRUCTURE (grain/dal_protein/sabzi/accompaniment)
         # for the patient's own diet. region/diet_type/plan_type are invariant across
@@ -357,7 +354,6 @@ class MealGenerator:
                             session, slots, combo_diet, region, db_meal_time, plan_type,
                             meal_target,
                             daily_used_ids, weekly_used_ids, combo_slot_used_ids,
-                            allergies=allergies,
                             blocked_food_ids=frozenset(blocked_food_ids),
                             patient_avoid_tags=patient_avoid_tags,
                             patient_prefer_tags=patient_prefer_tags,
@@ -500,7 +496,6 @@ class MealGenerator:
         daily_used_ids: set,
         weekly_used_ids: set,
         combo_slot_used_ids: set,
-        allergies: frozenset = frozenset(),
         blocked_food_ids: frozenset = frozenset(),
         patient_avoid_tags: frozenset = frozenset(),
         patient_prefer_tags: frozenset = frozenset(),
@@ -514,12 +509,16 @@ class MealGenerator:
         only (rebuild_spec §3.4) — pinned_food_ids boosts prefer_sort, never
         force-injects.
 
-        Four levels, ordered so that variety outranks diet-pool preference once
+        blocked_food_ids carries both the doctor's blocks and every dish that is unsafe
+        for this patient (dish_safety). It is applied at every level, never relaxed.
+
+        Five levels, ordered so that variety outranks diet-pool preference once
         the patient's own pool is exhausted:
           1. own pool (DIET_TYPE_HIERARCHY), weekly memory excluded
           2. fallback pool (DIET_TYPE_FALLBACK), weekly memory excluded
           3. own pool, weekly memory dropped
           4. fallback pool, weekly memory dropped
+          5. both pools again, any calories: _assemble_dish scales the portion
         combo_slot_used_ids/daily_used_ids are HARD blocks at every level —
         never dropped (no duplicate dish within this slot's 4 combos, none
         twice in the same day).
@@ -539,7 +538,7 @@ class MealGenerator:
         # so a small pool is never made smaller by learning.
         avoid_sort = sa_case((FoodItem.id.in_(avoided_food_ids), 1), else_=0)
 
-        def base_stmt(try_diet: str, include_weekly: bool):
+        def base_stmt(try_diet: str, include_weekly: bool, any_calories: bool = False):
             s = select(FoodItem).options(LOAD_RECIPE_INGREDIENTS).where(
                 FoodItem.slot_type == slot_type,
                 FoodItem.diet_type == try_diet,
@@ -547,7 +546,7 @@ class MealGenerator:
                 FoodItem.is_verified == True,  # noqa: E712 — Change 1: never serve unverified/test dishes
                 FoodItem.deleted_at.is_(None),  # never serve soft-deleted/merged-away dishes (Stage 6)
             )
-            if target_cal > 0:
+            if target_cal > 0 and not any_calories:
                 s = s.where(FoodItem.cal_per_serving.between(target_cal / 3.0, target_cal / 0.5))
             excluded = set(daily_used_ids) | set(combo_slot_used_ids)
             if include_weekly:
@@ -555,41 +554,22 @@ class MealGenerator:
             if excluded:
                 s = s.where(FoodItem.id.notin_(excluded))
             if blocked_food_ids:
-                s = s.where(FoodItem.id.notin_(blocked_food_ids))
+                # One array parameter: an allergy can block hundreds of dishes.
+                s = s.where(FoodItem.id != all_(bindparam("blocked", list(blocked_food_ids), ARRAY(Integer))))
+            if slot_type in PROTECTED_SLOTS:
+                s = s.where(not_(or_(*[FoodItem.recipe_name.ilike(f"%{pat}%") for pat in BLOCKLIST_PATTERNS])))
             if patient_avoid_tags:
                 s = s.where(not_(or_(*[FoodItem.avoid_tags.contains([tag]) for tag in patient_avoid_tags])))
-            return s.order_by(prefer_sort, avoid_sort, region_sort, cal_sort).limit(10)
+            return s.order_by(prefer_sort, avoid_sort, region_sort, cal_sort).limit(1)
 
-        def _is_allergenic(item: FoodItem) -> bool:
-            # Stage 2: clinical-safety path — reads recipe_ingredients (authoritative,
-            # backfilled before this repoint), not the deprecated JSONB.
-            if not allergies:
-                return False
-            for ri in item.recipe_ingredients:
-                ing_name = ri.ingredient.name.lower()
-                if any(allergen in ing_name for allergen in allergies):
-                    return True
-            return False
-
-        def _pick(items: Sequence[FoodItem]) -> Optional[FoodItem]:
-            for item in items:
-                if slot_type in PROTECTED_SLOTS:
-                    name_lower = item.recipe_name.lower()
-                    if any(pat in name_lower for pat in BLOCKLIST_PATTERNS):
-                        continue
-                if _is_allergenic(item):
-                    continue
-                return item
-            return None
-
-        async def fetch(s) -> Sequence[FoodItem]:
-            return (await session.execute(s)).scalars().all()
+        async def pick(s) -> Optional[FoodItem]:
+            return (await session.execute(s)).scalars().first()
 
         primary_chain = DIET_TYPE_HIERARCHY.get(diet_type, [diet_type])
 
         # Level 1 — primary pool, weekly memory excluded (soft variety preference)
         for try_diet in primary_chain:
-            if (picked := _pick(await fetch(base_stmt(try_diet, include_weekly=True)))) is not None:
+            if (picked := await pick(base_stmt(try_diet, include_weekly=True))) is not None:
                 return picked
 
         # Level 2 — fallback diet types, weekly memory still excluded.
@@ -600,17 +580,22 @@ class MealGenerator:
         # they don't want the same chicken curry every night. An unseen
         # fallback-diet dish beats a repeat from their own pool.
         for try_diet in DIET_TYPE_FALLBACK.get(diet_type, []):
-            if (picked := _pick(await fetch(base_stmt(try_diet, include_weekly=True)))) is not None:
+            if (picked := await pick(base_stmt(try_diet, include_weekly=True))) is not None:
                 return picked
 
         # Level 3 — primary pool, weekly memory dropped (repeats allowed)
         for try_diet in primary_chain:
-            if (picked := _pick(await fetch(base_stmt(try_diet, include_weekly=False)))) is not None:
+            if (picked := await pick(base_stmt(try_diet, include_weekly=False))) is not None:
                 return picked
 
         # Level 4 — fallback diet types, weekly memory dropped (last resort)
         for try_diet in DIET_TYPE_FALLBACK.get(diet_type, []):
-            if (picked := _pick(await fetch(base_stmt(try_diet, include_weekly=False)))) is not None:
+            if (picked := await pick(base_stmt(try_diet, include_weekly=False))) is not None:
+                return picked
+
+        # Level 5 — nothing within the calorie range: a small safe pool still beats no meal
+        for try_diet in primary_chain + DIET_TYPE_FALLBACK.get(diet_type, []):
+            if (picked := await pick(base_stmt(try_diet, include_weekly=False, any_calories=True))) is not None:
                 return picked
 
         return None
@@ -627,7 +612,6 @@ class MealGenerator:
         daily_used_ids: set,
         weekly_used_ids: set,
         combo_slot_used_ids: set,
-        allergies: frozenset = frozenset(),
         blocked_food_ids: frozenset = frozenset(),
         patient_avoid_tags: frozenset = frozenset(),
         patient_prefer_tags: frozenset = frozenset(),
@@ -665,7 +649,6 @@ class MealGenerator:
             food_item = await self._pick_for_slot(
                 session, slot_type, combo_diet, region, meal_time, plan_type, target_cal,
                 daily_used_ids, weekly_used_ids, combo_slot_used_ids,
-                allergies=allergies,
                 blocked_food_ids=blocked_food_ids,
                 patient_avoid_tags=patient_avoid_tags,
                 patient_prefer_tags=patient_prefer_tags,

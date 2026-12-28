@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..services.user_service import get_current_user, update_patient, get_patient_by_id
+from ..services.diet_plan_service import PLAN_FIELDS, DietPlanService, PlanGenerationError, build_user_data
 from ..services.progress_service import check_weight_update_allowed, log_weight
 from ..models.db_models import Patient
 from ..schemas.user import UserUpdate
@@ -62,6 +63,7 @@ async def update_user_profile(
         await check_weight_update_allowed(session, current_user)
         await log_weight(session, current_user.id, float(mapped["weight_kg"]))
 
+    before = {f: getattr(current_user, f) for f in PLAN_FIELDS}
     success = await update_patient(session, current_user.id, mapped)
     if not success:
         raise HTTPException(status_code=500, detail="Failed to update profile")
@@ -70,12 +72,10 @@ async def update_user_profile(
     if updated is None:
         raise HTTPException(status_code=500, detail="Patient row not found after update")
 
-    # Auto-recalculate BMI/BMR/TDEE if any body metric changed
+    # Auto-recalculate BMI/BMR/TDEE if any body metric changed. Like a weight change this keeps the
+    # approved plan; only a change to which foods are allowed (PLAN_FIELDS) makes a new one.
     recalc_triggers = {"height_cm", "weight_kg", "activity_level"}
-    # Height/activity only shift TDEE (recalculated above); like a weight change they keep the approved plan.
-    # Only changes to which foods are allowed regenerate it.
-    diet_triggers = {"diet_type", "health_condition", "region"}
-    
+
     if recalc_triggers.intersection(mapped.keys()):
         if updated.date_of_birth:
             from datetime import date as _date
@@ -114,39 +114,12 @@ async def update_user_profile(
         if updated is None:
             raise HTTPException(status_code=500, detail="Patient row not found after update")
 
-    if diet_triggers.intersection(mapped.keys()):
-        from ..services.diet_plan_service import DietPlanService
-        
-        diet_service = DietPlanService()
-        
-        if updated.date_of_birth:
-            from datetime import date as _date
-            dob = updated.date_of_birth
-            today = _date.today()
-            age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-        else:
-            age = 30
-            
-        user_data = {
-            "id": updated.id,
-            "age": age,
-            "gender": updated.gender,
-            "weight": float(updated.weight_kg) if updated.weight_kg else 70.0,
-            "height": float(updated.height_cm) if updated.height_cm else 170.0,
-            "diet": updated.diet_type or "Anything",
-            "health_state": updated.health_condition or "Healthy",
-            "region": updated.region or "none",
-            "target_weight": float(tw) if (tw := updated.target_weight_kg) else None,
-            "activity_level": updated.activity_level,
-            "tdee": float(tdee_val) if (tdee_val := updated.tdee) else 2000.0,
-        }
-        
+    if any(f in mapped and mapped[f] != before[f] for f in PLAN_FIELDS) and updated.height_cm and updated.weight_kg:
         try:
-            new_plan = await diet_service.generate_diet_plan(user_data, session)
-            await diet_service.store_diet_plan(new_plan, session=session)
-            logger.info("Auto-regenerated diet plan upon profile update for patient %s", updated.id)
-        except Exception:
-            logger.exception("Failed to auto-generate diet plan for patient %s", updated.id)
+            await DietPlanService().create_plan(build_user_data(updated), session)
+        except PlanGenerationError:
+            # Saved anyway. The old plan stays, and dishes that are now unsafe are hidden from it.
+            logger.error("No new plan after profile update for patient %s", updated.id)
 
     return updated
 
