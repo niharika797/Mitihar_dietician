@@ -29,6 +29,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       backgroundColor: "#1E7C45",
     },
     package: "com.mitihar.patient",
+    allowBackup: false,   // health answers must not be copied to the user's Google backup
     // The file is gitignored, so EAS builds get its path from a secret file variable.
     // Without either, the app builds but push notifications are off.
     googleServicesFile:
