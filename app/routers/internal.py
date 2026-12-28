@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Header, HTTPException
 from sqlalchemy import delete, func, or_, select, update
 
+from ..core.clock import local_today
 from ..core.config import settings
 from ..core.database import AsyncSessionLocal
 from ..models.db_models import Patient, Recommendation, WeeklyCombo
@@ -138,32 +139,34 @@ async def deactivate_expired_patients(x_cron_secret: str | None = Header(default
 @router.post("/complete-expired-plans")
 async def complete_expired_plans_endpoint(x_cron_secret: str | None = Header(default=None)):
     """
-    Snapshot weekly summaries for the week that just ended (Mon–Sun).
+    Snapshot weekly summaries for the plans whose 7 days ended last week (Mon–Sun). A plan starts on
+    the day it was made, so its week can start on any day.
     compute_weekly_summary is idempotent: re-running for same patient/week overwrites.
     """
     _check_secret(x_cron_secret)
-    today = datetime.now(timezone.utc).date()
+    today = local_today()
     last_monday = today - timedelta(days=today.weekday() + 7)
 
     async with AsyncSessionLocal() as session:
         try:
             result = await session.execute(
-                select(Recommendation.patient_id)
+                select(Recommendation.patient_id, Recommendation.week_start_date)
                 .where(
                     Recommendation.generation_version == 2,
-                    Recommendation.week_start_date == last_monday,
+                    Recommendation.week_start_date.between(last_monday - timedelta(days=6), last_monday),
                 )
                 .distinct()
             )
-            patient_ids = [row[0] for row in result.all()]
-            _log.info("[cron] complete_expired_plans: %d patients for week %s", len(patient_ids), last_monday)
+            weeks = result.all()
+            _log.info("[cron] complete_expired_plans: %d plans that ended in the week of %s", len(weeks), last_monday)
 
             ok, failed = 0, 0
-            for pid in patient_ids:
+            for pid, week_start in weeks:
                 try:
-                    await compute_weekly_summary(session, pid, last_monday)
+                    await compute_weekly_summary(session, pid, week_start)
                     ok += 1
                 except Exception as exc:
+                    await session.rollback()  # or every later patient would fail too
                     _log.error("[cron] complete_expired_plans: patient %s failed: %s", pid, exc, exc_info=True)
                     failed += 1
 

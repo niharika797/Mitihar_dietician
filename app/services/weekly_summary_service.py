@@ -35,7 +35,7 @@ async def compute_weekly_summary(
     Writes result to weekly_patient_summary (upsert). Returns summary_data dict.
 
     week_start is floored to Monday. Safe to call mid-week or post-week.
-    Never raises — writes "error" key into summary_data on failure.
+    Raises on failure, so the weekly job counts it as failed.
     """
     if week_start is not None and week_start < local_today() - timedelta(days=COMBO_RETENTION_DAYS):
         # The week's meal options may have been pruned; recomputing would overwrite a good summary.
@@ -47,14 +47,7 @@ async def compute_weekly_summary(
         )).scalar_one_or_none()
         if stored:
             return stored
-    try:
-        return await _compute(db, patient_id, week_start)
-    except Exception as exc:
-        _log.error(
-            "compute_weekly_summary: unhandled error patient_id=%s week_start=%s: %s",
-            patient_id, week_start, exc, exc_info=True,
-        )
-        return {"error": str(exc), "week_start": week_start.isoformat() if week_start else "unknown"}
+    return await _compute(db, patient_id, week_start)
 
 
 async def _compute(db: AsyncSession, patient_id: int, week_start: "date | None") -> dict:
