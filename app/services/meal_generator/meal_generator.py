@@ -1,4 +1,5 @@
 import logging
+import re
 import random
 from datetime import datetime, timedelta
 from typing import Dict, Optional
@@ -46,12 +47,16 @@ PANTRY_STAPLES = {
 }
 
 
+_STAPLE = re.compile(r"\b(?:%s|cloves?|peppercorn)(?:e?s)?\b" % "|".join(map(re.escape, sorted(PANTRY_STAPLES))))
+# Foods of their own that only share a word with a staple
+_NOT_STAPLE = re.compile(r"\b(?:peanut|almond|cashew|herb butter|bell|mayo|chestnut|sauce|mango ginger|(?:coconut|rose) water)\b")
+
+
 def is_staple(name: str) -> bool:
-    """Substring/normalized staple check. Exact `name in PANTRY_STAPLES` misses inflected
-    names ('cumin seeds', 'red chilli powder') — measured to undercount staples badly
-    (6.8 vs 4.3 non-staple/dish). Used by the pantry-coverage scoring in meal_plan.py."""
+    """True for "cumin seeds" or "dry red chillies"; false for "peanut butter", "buttermilk" or
+    "green bell pepper", which people really have to buy."""
     n = " ".join(str(name).strip().lower().split())
-    return any(s in n for s in PANTRY_STAPLES)
+    return bool(_STAPLE.search(n)) and not _NOT_STAPLE.search(n)
 
 # Eager-load option for any FoodItem query whose rows reach _build_dish_ingredients,
 # which reads .recipe_ingredients: it cannot lazy-load under the async session

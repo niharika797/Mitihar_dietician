@@ -1,7 +1,8 @@
-from pydantic import AliasChoices, BaseModel, EmailStr, field_validator, ConfigDict, Field
-from typing import Optional
+from pydantic import AliasChoices, BaseModel, EmailStr, field_validator, ConfigDict, Field, PastDate
+from typing import Literal, Optional
 from enum import Enum
 from datetime import date
+from . import BoundedStrList
 
 
 class ActivityLevel(str, Enum):
@@ -45,7 +46,7 @@ class UserCreate(BaseModel):
     age: Optional[int] = Field(None, gt=0, le=120)
     diabetes_status: Optional[str] = Field(default=None, max_length=50)
     gym_goal: Optional[str] = Field(default=None, max_length=50)
-    region: Optional[str] = Field(default=None, max_length=100)
+    region: Optional[Literal["North", "South", "East", "West"]] = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -84,10 +85,15 @@ class UserUpdate(BaseModel):
     health_condition: Optional[HealthCondition] = None
     diabetes_status: Optional[str] = Field(default=None, max_length=50)
     gym_goal: Optional[str] = Field(default=None, max_length=50)
-    region: Optional[str] = Field(default=None, max_length=100)
+    region: Optional[Literal["North", "South", "East", "West"]] = None
     # the patient app's Edit Profile screen sends both; without them they were silently dropped
     target_weight_kg: Optional[float] = Field(None, gt=0, le=500)
     phone: Optional[str] = Field(default=None, max_length=20, pattern=r"^\+?[\d\s\-\(\)]{7,20}$")
+    date_of_birth: Optional[PastDate] = None
+    pace_preference: Optional[Literal["slow", "moderate", "fast"]] = None
+    health_goals: Optional[BoundedStrList] = None
+    medical_conditions: Optional[BoundedStrList] = None
+    food_allergies: Optional[BoundedStrList] = None
 
     @field_validator("name", "diabetes_status", "gym_goal", "region", "phone", mode="before")
     @classmethod

@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.clock import age_on
 from ..core.config import settings
 from ..core.database import get_db
 from ..core.limiter import hit_key_limit, limiter
@@ -134,7 +135,7 @@ async def register(
     If no doctor_code: standalone patient with inactive subscription.
     """
     from ..models.db_models import SubscriptionCode, Patient as PatientModel
-    from datetime import datetime, timezone as _tz, date as _date
+    from datetime import datetime, timezone as _tz
 
     hit_key_limit("register", user_data.email, "3/hour")
 
@@ -145,10 +146,7 @@ async def register(
             detail="You must accept the data collection policy to register."
         )
     if user_data.date_of_birth:
-        today = _date.today()
-        age = today.year - user_data.date_of_birth.year - (
-            (today.month, today.day) < (user_data.date_of_birth.month, user_data.date_of_birth.day)
-        )
+        age = age_on(user_data.date_of_birth)
         if age < 18:
             raise HTTPException(
                 status_code=400,

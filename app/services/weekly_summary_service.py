@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, text
 
+from app.core.clock import local_today
 from app.services.ingredient_habits import build_ingredient_intake
 from app.models.db_models import (
     WeeklyPatientSummary, PatientMealChoice, PatientMealChoiceDish,
@@ -36,7 +37,7 @@ async def compute_weekly_summary(
     week_start is floored to Monday. Safe to call mid-week or post-week.
     Never raises — writes "error" key into summary_data on failure.
     """
-    if week_start is not None and week_start < date.today() - timedelta(days=COMBO_RETENTION_DAYS):
+    if week_start is not None and week_start < local_today() - timedelta(days=COMBO_RETENTION_DAYS):
         # The week's meal options may have been pruned; recomputing would overwrite a good summary.
         stored = (await db.execute(
             select(WeeklyPatientSummary.summary_data).where(
@@ -91,12 +92,12 @@ async def _compute(db: AsyncSession, patient_id: int, week_start: "date | None")
             if week_start is None:
                 # Legacy/incomplete row with no week_start_date — fall back to
                 # today's Monday, same as the no-rec branch below.
-                today = date.today()
+                today = local_today()
                 week_start = today - timedelta(days=today.weekday())
             week_end   = week_start + timedelta(days=6)
             recommendation_id = rec.id
         else:
-            today = date.today()
+            today = local_today()
             week_start = today - timedelta(days=today.weekday())
             week_end   = week_start + timedelta(days=6)
             recommendation_id = None

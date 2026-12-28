@@ -4,13 +4,15 @@ Diet-plan service — PostgreSQL via AsyncSession + Recommendation ORM.
 
 import logging
 from typing import Dict, Optional
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 
-from sqlalchemy import select, insert as sa_insert, func as sa_func
+from sqlalchemy import or_, select, insert as sa_insert, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.clock import age_on, local_today
 from ..schemas.diet_plan import DietPlanResponse as DietPlan
-from ..models.db_models import Patient, Recommendation, WeeklyCombo, Ingredient
+from ..models.db_models import Patient, PatientDishPreferences, Recommendation, WeeklyCombo, Ingredient
+from .dish_safety import hidden_from_patient
 from .ingredient_habits import load_habits
 from .meal_generator.meal_generator import meal_generator
 
@@ -106,13 +108,12 @@ PLAN_FIELDS = ("diet_type", "health_condition", "region", "food_allergies", "med
 
 def build_user_data(patient: Patient) -> dict:
     """Everything the generator needs to know about a patient. The only place that builds it."""
-    dob, today = patient.date_of_birth, date.today()
     return {
         "id": str(patient.id),
         "gender": patient.gender or "Other",
         "height": float(patient.height_cm),
         "weight": float(patient.weight_kg),
-        "age": today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day)) if dob else 30,
+        "age": age_on(patient.date_of_birth),
         "activity_level": patient.activity_level or "LA",
         "diet": patient.diet_type or "Vegetarian",
         "health_condition": patient.health_condition or "Healthy",
@@ -122,6 +123,40 @@ def build_user_data(patient: Patient) -> dict:
         "medical_conditions": list(patient.medical_conditions or []),
         "food_allergies": list(patient.food_allergies or []),
     }
+
+
+async def visible_plan(session: AsyncSession, patient: Patient) -> tuple[Recommendation | None, bool]:
+    """(the plan this patient may see, whether a new one waits for the doctor).
+
+    While a new plan waits for approval the last approved one stays visible, but only until its week ends.
+    """
+    recs = (await session.execute(
+        select(Recommendation)
+        .where(Recommendation.patient_id == patient.id,
+               or_(Recommendation.is_active.is_(True), Recommendation.approval_status == "approved"))
+        .order_by(Recommendation.is_active.desc(), Recommendation.created_at.desc())
+        .limit(2)
+    )).scalars().all()
+    if not recs or not recs[0].is_active:
+        return None, False
+    if recs[0].approval_status != "draft":
+        return recs[0], False
+    week_ago = local_today() - timedelta(days=7)
+    return next((r for r in recs[1:] if r.approval_status == "approved" and (r.week_start_date or date.min) > week_ago), None), True
+
+
+async def visible_combos(session: AsyncSession, patient: Patient, rec_id: int, *where) -> list[WeeklyCombo]:
+    """The plan's combinations without any the patient must not eat: an allergy or diet conflict no
+    doctor accepted, or a dish the doctor blocked. Checked on every read, so a change made after the
+    plan was approved counts at once. One such dish hides the whole combination."""
+    combos = (await session.execute(
+        select(WeeklyCombo).where(WeeklyCombo.recommendation_id == rec_id, *where)
+        .order_by(WeeklyCombo.slot_date, WeeklyCombo.meal_type, WeeklyCombo.combo_index)
+    )).scalars().all()
+    blocked = set((await session.execute(select(PatientDishPreferences.food_item_id).where(
+        PatientDishPreferences.patient_id == patient.id, PatientDishPreferences.preference_type == "block"))).scalars())
+    hidden = iter(await hidden_from_patient(session, patient, [d for c in combos for d in c.dishes or []]))
+    return [c for c in combos if not any([next(hidden) or d.get("food_id") in blocked for d in c.dishes or []])]
 
 
 class DietPlanService:
@@ -223,7 +258,7 @@ class DietPlanService:
         is_v2 = diet_plan.generation_version == 2
         rec = Recommendation(
             patient_id=patient_id,
-            week_start_date=date.today(),
+            week_start_date=local_today(),
             meals=diet_plan.meals,            # [] for v2 — kept for backward compat
             ingredient_checklist=diet_plan.ingredient_checklist,
             used_food_ids=diet_plan.used_food_ids,

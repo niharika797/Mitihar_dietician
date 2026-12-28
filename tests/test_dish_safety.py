@@ -69,3 +69,24 @@ def test_labels():
 
 def test_suggestions_for_the_doctor():
     assert suggest_allergens("Paneer Paratha") == ["dairy", "gluten"]
+
+
+def test_recipe_form_offers_exactly_the_known_allergen_groups():
+    from typing import get_args
+
+    from app.schemas.doctor import AllergenGroup
+    from app.services.dish_safety import ALLERGEN_GROUPS
+    assert set(get_args(AllergenGroup)) == set(ALLERGEN_GROUPS)
+
+
+def test_staples_are_matched_by_whole_words():
+    from app.services.meal_generator.meal_generator import is_staple
+    assert all(map(is_staple, ("Cumin seeds", "Dry red chillies", "To 4 curry leaves", "Black pepper corns")))
+    assert not any(map(is_staple, ("Peanut butter", "Buttermilk", "Watermelon", "Green bell pepper", "Boiled peanuts")))
+
+
+def test_shopping_categories():
+    from app.routers.meal_plan import shopping_category
+    got = {n: shopping_category(n) for n in ("Peanut butter", "Coconut oil", "Green peas", "Curd", "Rice flour", "Coal")}
+    assert got == {"Peanut butter": "Nuts & Seeds", "Coconut oil": "Spices & Condiments", "Green peas": "Vegetables",
+                   "Curd": "Dairy", "Rice flour": "Grains & Pulses", "Coal": "Other"}

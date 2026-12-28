@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..services.user_service import get_patient_by_email, refresh_body_numbers
 from ..services.user_service import get_current_user, update_patient, get_patient_by_id
 from ..services.diet_plan_service import PLAN_FIELDS, DietPlanService, PlanGenerationError, build_user_data
 from ..services.progress_service import check_weight_update_allowed, log_weight
@@ -46,13 +47,17 @@ async def update_user_profile(
     if not data:
         return current_user
 
-    # Map schema field names to ORM column names
+    # Map schema field names to ORM column names. Only these two can be emptied; elsewhere null means "no change".
     field_map = {
         "height": "height_cm",
         "weight": "weight_kg",
         "diet": "diet_type",
     }
-    mapped = {field_map.get(k, k): v for k, v in data.items()}
+    mapped = {field_map.get(k, k): v for k, v in data.items() if v is not None or k in ("phone", "target_weight_kg")}
+
+    if mapped.get("email", current_user.email) != current_user.email:
+        if await get_patient_by_email(session, mapped["email"]):
+            raise HTTPException(status_code=409, detail="This email can't be used")
 
     # A changed weight follows the same once-per-28-days rule as the weight log and is recorded in it.
     weight_changed = (
@@ -72,47 +77,10 @@ async def update_user_profile(
     if updated is None:
         raise HTTPException(status_code=500, detail="Patient row not found after update")
 
-    # Auto-recalculate BMI/BMR/TDEE if any body metric changed. Like a weight change this keeps the
-    # approved plan; only a change to which foods are allowed (PLAN_FIELDS) makes a new one.
-    recalc_triggers = {"height_cm", "weight_kg", "activity_level"}
-
-    if recalc_triggers.intersection(mapped.keys()):
-        if updated.date_of_birth:
-            from datetime import date as _date
-            dob = updated.date_of_birth
-            today = _date.today()
-            age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-        else:
-            age = 30  # fallback until date_of_birth is set via onboarding
-
-        from ..services.meal_generator.calculations import (
-            calculate_bmr, calculate_tdee, calculate_bmi,
-        )
-        from sqlalchemy import update as sa_update
-        from ..models.db_models import Patient as PatientModel
-
-        new_bmr = calculate_bmr(
-            updated.gender,
-            float(updated.weight_kg),
-            float(updated.height_cm),
-            age,
-        )
-        new_tdee = calculate_tdee(new_bmr, updated.activity_level)
-        new_bmi = calculate_bmi(float(updated.height_cm), float(updated.weight_kg))
-
-        await session.execute(
-            sa_update(PatientModel)
-            .where(PatientModel.id == updated.id)
-            .values(
-                bmi=round(new_bmi, 2),
-                bmr=round(new_bmr, 2),
-                tdee=round(new_tdee, 2),
-            )
-        )
-        await session.flush()
-        updated = await get_patient_by_id(session, updated.id)
-        if updated is None:
-            raise HTTPException(status_code=500, detail="Patient row not found after update")
+    # Like a weight change this keeps the approved plan; only a change to which foods are allowed
+    # (PLAN_FIELDS) makes a new one.
+    refresh_body_numbers(updated)
+    await session.flush()
 
     if any(f in mapped and mapped[f] != before[f] for f in PLAN_FIELDS) and updated.height_cm and updated.weight_kg:
         try:

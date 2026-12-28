@@ -8,13 +8,16 @@ Exports:
 """
 
 from datetime import date
+from decimal import Decimal
 from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.clock import age_on, local_today
 from ..core.security import verify_password, get_password_hash, get_current_patient
 from ..models.db_models import Patient
+from .meal_generator.calculations import calculate_bmi, calculate_bmr, calculate_tdee
 
 
 # ---------------------------------------------------------------------------
@@ -55,7 +58,7 @@ async def create_patient(session: AsyncSession, *, data: dict) -> int:
         patient.date_of_birth = data["date_of_birth"]
     # ── Upgrade 6: derive DOB from age if no date_of_birth provided ───────
     elif isinstance(data.get("age"), int) and data["age"] > 0:
-        patient.date_of_birth = date(date.today().year - data["age"], 1, 1)
+        patient.date_of_birth = date(local_today().year - data["age"], 1, 1)
 
     session.add(patient)
     await session.flush()  # assigns patient.id
@@ -85,6 +88,17 @@ async def authenticate_patient(
     if not verify_password(password, patient.hashed_password):
         return None
     return patient
+
+
+def refresh_body_numbers(patient: Patient) -> None:
+    """Set BMI, BMR and TDEE from the patient's current measurements. Unknown until height and weight are."""
+    if not patient.height_cm or not patient.weight_kg:
+        return
+    height, weight = float(patient.height_cm), float(patient.weight_kg)
+    bmr = calculate_bmr(patient.gender or "Other", weight, height, age_on(patient.date_of_birth))
+    patient.bmi = Decimal(str(round(calculate_bmi(height, weight), 2)))
+    patient.bmr = Decimal(str(round(bmr, 2)))
+    patient.tdee = Decimal(str(round(calculate_tdee(bmr, patient.activity_level), 2)))
 
 
 async def update_patient(

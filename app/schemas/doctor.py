@@ -56,8 +56,11 @@ class RecommendationDetail(BaseModel):
     updated_at: datetime
     model_config = {"from_attributes": True}
 
+# Why a doctor uses a dish that conflicts with the patient's allergy, diet or condition.
+OverrideReason = Annotated[Optional[str], Field(max_length=500)]
+
+
 class PlanOverrideRequest(BaseModel):
-    meals:        Optional[list[dict]] = None  # typed to dict; long-term goal: list[MealSlot]
     doctor_notes: Optional[str] = Field(default=None, max_length=2000)
 
 class PatientRequestDetail(BaseModel):
@@ -138,13 +141,6 @@ class ClinicalNoteResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
-class MealPlanNoteRequest(BaseModel):
-    # Pydantic parses and validates '2026-03-10' automatically; handler converts back to str
-    meal_date: date
-    meal_type: Literal["Breakfast", "Lunch", "Dinner"]
-    note: str = Field(..., min_length=1, max_length=1000)
-
-
 class FoodItemSummary(BaseModel):
     id: int
     recipe_name: str
@@ -183,9 +179,12 @@ class RecipeTagsPatchRequest(BaseModel):
 # Typed ingredient item — prevents arbitrary JSON injection into meal JSONB / AI prompts
 class IngredientItem(BaseModel):
     name:     str = Field(..., min_length=1, max_length=100)
-    quantity: str = Field(..., min_length=1, max_length=50)
-    unit:     str = Field(..., min_length=1, max_length=20)
+    # Grams (or ml) in one serving. Grams only: "2 cups" used to be stored as 2 g.
+    amount_g: float = Field(..., gt=0, le=5000)
 
+
+# Mirrors dish_safety.ALLERGEN_GROUPS (tests/test_dish_safety.py checks they match).
+AllergenGroup = Literal["dairy", "gluten", "tree nuts", "fish", "eggs", "soy", "peanuts"]
 
 
 # Canonical slot_type values -- matches every value actually present in
@@ -207,7 +206,10 @@ class RecipeCreateRequest(BaseModel):
     fiber_per_serving:   float = Field(default=0.0, ge=0, le=200)
     diet_type:         Literal["Vegetarian", "Non-Vegetarian", "Eggetarian"]
     meal_time_tags:    BoundedTagList = Field(default_factory=list)
-    serving_weight_g:  float = Field(..., gt=0, le=10000)
+    serving_weight_g:  Optional[float] = Field(default=None, gt=0, le=10000)
+    # Required on purpose: [] means the doctor said "none of these". Without an answer the
+    # dish could not be shown to any patient with an allergy.
+    contains:          list[AllergenGroup] = Field(..., max_length=7)
     sodium_per_serving: Optional[float] = Field(default=None, ge=0, le=10000)
     ingredients:       Annotated[list[IngredientItem], Field(max_length=50)] = Field(default_factory=list)
     region_tags:       BoundedTagList = Field(default_factory=list)
@@ -222,18 +224,9 @@ class RecipeCreateRequest(BaseModel):
 
 
 
-class AddCustomDishRequest(BaseModel):
-    recipe_name: str = Field(..., min_length=1, max_length=200)
-    calories:    float = Field(..., gt=0, le=5000)
-    protein:     float = Field(default=0.0, ge=0, le=500)
-    carbs:       float = Field(default=0.0, ge=0, le=500)
-    fat:         float = Field(default=0.0, ge=0, le=500)
-    fiber:       float = Field(default=0.0, ge=0, le=200)
-    diet_type:   str = "Vegetarian"
-    slot_type:   SlotType = "main_dish"
-    add_to_library:   bool = False
-    serving_weight_g: Optional[float] = Field(default=None, gt=0, le=10000)
-    combo_index:      int  = Field(default=0, ge=0, le=3)
+class DishCheckRequest(BaseModel):
+    recipe_name: str = Field(..., min_length=2, max_length=200)
+    ingredients: list[Annotated[str, Field(max_length=100)]] = Field(default_factory=list, max_length=50)
 
 
 class DishAction(str, Enum):
@@ -242,37 +235,12 @@ class DishAction(str, Enum):
     add    = "add"
 
 
-class CustomDishBody(BaseModel):
-    recipe_name: str   = Field(..., min_length=1, max_length=200)
-    calories:    float = Field(..., gt=0, le=5000)
-    protein:     float = Field(default=0.0, ge=0, le=500)
-    carbs:       float = Field(default=0.0, ge=0, le=500)
-    fat:         float = Field(default=0.0, ge=0, le=500)
-    fiber:       float = Field(default=0.0, ge=0, le=200)
-
-
-class PatchDishRequest(BaseModel):
-    action:              DishAction
-    replacement_food_id: Optional[int]           = None  # existing food_items record
-    custom_dish:         Optional[CustomDishBody] = None  # free-text dish
-    flag_for_database:   bool                     = False  # True + custom_dish → submitted_for_review
-    slot_type:           Optional[str]            = None  # passed through to new dish if custom
-
-    @model_validator(mode="after")
-    def _check_action_fields(self):
-        if self.action in (DishAction.swap, DishAction.add):
-            if self.replacement_food_id is None and self.custom_dish is None:
-                raise ValueError(
-                    f'action="{self.action.value}" requires replacement_food_id or custom_dish'
-                )
-        return self
-
-
 class RecipeAssignRequest(BaseModel):
     patient_ids: list[int] = Field(..., min_length=1)
     meal_type:   Literal["Breakfast", "Lunch", "Dinner"]
     meal_date:   date  # Pydantic parses '2026-03-15'; handler uses str(body.meal_date)
     note:        Optional[str] = Field(default=None, max_length=500)
+    override_reason: OverrideReason = None
 
 
 class PatientVisitResponse(BaseModel):
@@ -410,6 +378,7 @@ class DishPrefRequest(BaseModel):
 # ── R-3: Weekly plan (v2 multi-combo) doctor API ──────────────────────────
 
 class WeeklyPlanApproveRequest(BaseModel):
+    override_reason: OverrideReason = None
     doctor_note: Optional[str] = Field(default=None, max_length=1000)
 
 
@@ -422,6 +391,7 @@ class WeeklyDishPatchRequest(BaseModel):
     action:       DishAction
     food_item_id: Optional[int] = None
     doctor_note:  Optional[str] = Field(default=None, max_length=1000)
+    override_reason: OverrideReason = None
 
     @model_validator(mode="after")
     def _check_action_fields(self):

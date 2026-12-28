@@ -14,6 +14,7 @@ from ..models.db_models import (
     Admin, Doctor, Patient, Recommendation, SubscriptionCode, AuditLog, FoodItem, PatientVisit,
     DataChangeRequest, DataChangeAuditLog,
 )
+from ..services.dish_safety import dish_contents, label_problem
 from ..services.dish_service import normalize_dish_name, canonical_collision
 from ..services.token_service import VISIT_CHARGE_INR, CYCLE_DAYS
 from ..schemas.admin import (
@@ -447,20 +448,28 @@ async def override_subscription(
 async def list_food_items(
     source: Optional[Literal["manual", "doctor", "doctor_global", "rejected"]] = Query(default=None),
     is_verified: Optional[bool] = Query(default=None),
+    search: Optional[str] = Query(default=None, max_length=100),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     admin: Admin = Depends(get_current_admin),
     session: AsyncSession = Depends(get_db),
 ):
-    """Food database management view. Filter by source and verified status."""
-    stmt = select(FoodItem).order_by(FoodItem.created_at.desc())
+    """Food database management view. Filter by source, verified status and name."""
+    stmt = select(FoodItem).where(FoodItem.deleted_at.is_(None)).order_by(FoodItem.created_at.desc(), FoodItem.id.desc())
+    if search:
+        stmt = stmt.where(FoodItem.recipe_name.ilike(f"%{search}%"))
     if source:
         stmt = stmt.where(FoodItem.source == source)
     if is_verified is not None:
         stmt = stmt.where(FoodItem.is_verified == is_verified)
     offset = (page - 1) * page_size
-    result = await session.execute(stmt.offset(offset).limit(page_size))
-    return result.scalars().all()
+    foods = (await session.execute(stmt.offset(offset).limit(page_size))).scalars().all()
+    contents = await dish_contents(session, [f.id for f in foods])  # type: ignore[misc]
+    return [{
+        **{k: getattr(f, k) for k in ("id", "recipe_name", "slot_type", "diet_type", "source", "is_verified",
+                                      "cal_per_serving", "created_at")},
+        "ingredients": contents[f.id]["ingredients"], "contains": contents[f.id]["declared"],  # type: ignore[index]
+    } for f in foods]
 
 
 # ─── PATCH /api/v1/admin/food/{food_id}/approve ───────────────────────────
@@ -479,6 +488,13 @@ async def approve_food_item(
         raise HTTPException(status_code=404, detail="Food item not found")
     if food.is_verified:
         raise HTTPException(status_code=400, detail="Already verified")
+
+    # Once approved, the generator can give it to any patient.
+    known = (await dish_contents(session, [food_id]))[food_id]
+    if not known["ingredients"] and known["declared"] is None:
+        raise HTTPException(status_code=409, detail="No ingredients and no allergen answer, so it can't be approved")
+    if problem := label_problem(known["diet"], (known["name"], *known["ingredients"])):
+        raise HTTPException(status_code=409, detail=f"Marked {known['diet']} but {problem}")
 
     # Ensure the canonical key exists, then block creating a SECOND canonical for it.
     # food_item's legacy Column() style (DO NOT MODIFY, see CLAUDE.md) types these as
@@ -1113,9 +1129,10 @@ async def review_data_request(
     admin: Admin = Depends(get_current_admin),
     session: AsyncSession = Depends(get_db),
 ):
-    """Approve or reject a pending request. Approve applies numeric macro fields (from
-    override_value, else new_value) to the target food_items row; it does NOT auto-verify —
-    admin re-verifies via /food/{id}/approve so the canonical collision check still runs."""
+    """Approve or reject a pending request. Approve applies nutrition values (from override_value,
+    else new_value) to the target food_items row; it does NOT auto-verify — admin re-verifies via
+    /food/{id}/approve so the canonical collision check still runs. `applied` is null when the
+    correction is not a nutrition value and someone still has to make it by hand."""
     req = (await session.execute(
         select(DataChangeRequest).where(DataChangeRequest.id == req_id)
     )).scalars().first()
@@ -1127,7 +1144,14 @@ async def review_data_request(
     applied = None
     if body.action == "approve":
         payload = body.override_value or req.new_value or {}
-        fields = {k: v for k, v in payload.items() if k in _MACRO_FIELDS and v is not None}
+        if "suggested" in payload:   # a doctor's flag: {"suggested": "250"} for the field it names
+            payload = {req.field_changed: payload["suggested"]}
+        try:
+            fields = {k: float(v) for k, v in payload.items() if k in _MACRO_FIELDS and v not in (None, "")}
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="The suggested value is not a number")
+        if any(not 0 <= v <= 10000 for v in fields.values()) or fields.get("cal_per_serving") == 0:
+            raise HTTPException(status_code=422, detail="The suggested value is out of range")
         if req.target_table == "food_items" and fields:
             await session.execute(
                 update(FoodItem).where(FoodItem.id == req.target_id).values(**fields)

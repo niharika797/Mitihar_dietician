@@ -1,21 +1,28 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+import re
 from datetime import date
+from decimal import Decimal
+from typing import Literal
 
-from sqlalchemy import select, func, or_, delete as sa_delete, update as sa_update
+from sqlalchemy import and_, select, func, or_, delete as sa_delete, update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import selectinload
 
+from ..services.diet_plan_service import visible_combos, visible_plan
+from ..core.clock import local_today
 from ..services.user_service import get_current_user
 from ..models.db_models import (
-    Patient, Recommendation, WeeklyCombo,
+    Patient, WeeklyCombo,
     PatientDishPreferences, PatientMealChoice, PatientMealChoiceDish, FoodItem,
     RecipeIngredient, Ingredient, PatientPantry,
 )
 from ..services.diet_plan_service import DietPlanService
 from ..services.meal_generator.meal_generator import is_staple
+from ..services.dish_safety import dish_conflicts, label_problem, matches, restrictions
 from ..services.ingredient_habits import load_habits
+from ..services.progress_service import nutrition_by_day
 from ..core.database import get_db
 
 router = APIRouter()
@@ -26,17 +33,31 @@ def _norm_name(s: str) -> str:
     return " ".join(str(s).strip().lower().split())
 
 
-# A pantry row alone no longer means "has it" — quantity_g = 0 is an explicit
-# out-of-stock marker (auto-deduct writes it). NULL still means "have it, amount
-# unknown". Defined once so coverage ranking, the pantry catalogue and the
-# shopping list can never disagree about what "have" means.
-_PANTRY_IN_STOCK = or_(PatientPantry.quantity_g.is_(None), PatientPantry.quantity_g > 0)
+# "Has it" = ticked, and not used up. NULL means "have it, amount unknown". Defined once so
+# coverage ranking, the pantry catalogue and the shopping list can never disagree.
+_PANTRY_IN_STOCK = and_(PatientPantry.in_stock, or_(PatientPantry.quantity_g.is_(None), PatientPantry.quantity_g > 0))
 
 # Serving multipliers per bowl size. MUST stay in sync with BOWL_FACTORS in
 # mitihar-patient-app/app/meals/combo-detail.tsx — the app scales the calories it
 # displays by these, and the pantry deduction below scales ingredient grams by
 # the same factor, so a drift would silently mis-bill stock.
 BOWL_FACTORS: dict[str, float] = {"small": 0.75, "medium": 1.0, "large": 1.25}
+
+
+
+def _food_ids(dishes: list[dict] | None) -> list[int]:
+    return [fid for d in dishes or [] if (fid := d.get("food_id"))]
+
+
+def _scaled(dish: dict) -> float:
+    return float(dish.get("scaled_calories", dish.get("calories", 0)) or 0)
+
+
+def _portion(dishes: list[dict]) -> float:
+    """How big the planned portions are compared with one standard serving of each dish."""
+    standard = sum(float(d.get("calories", 0) or 0) for d in dishes)
+    return sum(map(_scaled, dishes)) / standard if standard else 1.0
+
 
 # ─── GET /api/v1/meal-plan/week ──────────────────────────────────────────
 
@@ -45,58 +66,20 @@ async def get_week_plan(
     current_user: Patient = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
-    """
-    v1 plans: returns flat date-keyed dict { "YYYY-MM-DD": [{...meal},...] }.
-    v2 plans (generation_version=2): returns structured combo response.
-    """
+    """The week's combinations, by day and meal, that this patient can choose from."""
     from collections import defaultdict
 
-    rec_result = await session.execute(
-        select(Recommendation)
-        .where(
-            Recommendation.patient_id == current_user.id,
-            Recommendation.is_active == True,
-        )
-        .order_by(Recommendation.created_at.desc())
-        .limit(1)
-    )
-    rec = rec_result.scalars().first()
+    rec, waiting = await visible_plan(session, current_user)
+    if rec is None and not waiting:
+        raise HTTPException(status_code=404, detail="No active meal plan found")
     if rec is None:
-        raise HTTPException(status_code=404, detail="No active meal plan found")
-
-    active_rec: Recommendation | None = rec
-    if rec.approval_status == "draft":
-        approved_result = await session.execute(
-            select(Recommendation)
-            .where(
-                Recommendation.patient_id == current_user.id,
-                Recommendation.generation_version == 2,
-                Recommendation.approval_status == "approved",
-            )
-            .order_by(Recommendation.created_at.desc())
-            .limit(1)
-        )
-        active_rec = approved_result.scalars().first()
-        if active_rec is None:
-            return {
-                "generation_version": 2,
-                "approval_status": "pending",
-                "message": "Plan awaiting doctor approval",
-                "days": [],
-            }
-
-    if active_rec is None:
-        # Unreachable in practice: the draft branch above returns early on
-        # None, and the non-draft branch never reassigns active_rec away
-        # from the already-checked-non-None `rec`. Explicit for mypy.
-        raise HTTPException(status_code=404, detail="No active meal plan found")
-
-    combos_result = await session.execute(
-        select(WeeklyCombo)
-        .where(WeeklyCombo.recommendation_id == active_rec.id)
-        .order_by(WeeklyCombo.slot_date, WeeklyCombo.meal_type, WeeklyCombo.combo_index)
-    )
-    combos = list(combos_result.scalars().all())
+        return {
+            "generation_version": 2,
+            "approval_status": "pending",
+            "message": "Plan awaiting doctor approval",
+            "days": [],
+        }
+    combos = await visible_combos(session, current_user, rec.id)
 
     prefs_result = await session.execute(
         select(PatientDishPreferences.food_item_id)
@@ -122,11 +105,7 @@ async def get_week_plan(
     habits = await load_habits(session, current_user.id)
     usual_names = habits.usual_names if habits.weeks >= 3 else frozenset()
 
-    all_food_ids = {
-        fid
-        for combo in combos for d in (combo.dishes or [])
-        if (fid := (d.get("food_id") or d.get("food_item_id")))
-    }
+    all_food_ids = {fid for combo in combos for fid in _food_ids(combo.dishes)}
     dish_reqs: dict = defaultdict(set)   # food_id -> {non-staple normalized ingredient names}
     if all_food_ids:
         ri_rows = await session.execute(
@@ -148,20 +127,17 @@ async def get_week_plan(
         dishes_out = []
         pinned_dish_ids = []
         for dish in (combo.dishes or []):
-            fid = dish.get("food_id") or dish.get("food_item_id")
+            fid = dish.get("food_id")
             if fid and fid in pinned_ids:
                 pinned_dish_ids.append(fid)
             dishes_out.append({
                 "food_item_id": fid,
                 "recipe_name": dish.get("recipe_name", ""),
                 "slot_type": dish.get("slot_type", ""),
-                "calories": float(dish.get("calories", 0)),
+                "calories": round(_scaled(dish), 1),
+                "doctor_note": dish.get("doctor_note"),
             })
-        required = set()
-        for dish in (combo.dishes or []):
-            fid = dish.get("food_id") or dish.get("food_item_id")
-            if fid:
-                required |= dish_reqs.get(fid, set())
+        required = set().union(*(dish_reqs.get(fid, set()) for fid in _food_ids(combo.dishes)))
         have = required & pantry_names
         missing = sorted(required - have)
         days_map[date_str][combo.meal_type].append({
@@ -219,6 +195,35 @@ async def get_plan_history(
     return {"plans": history, "count": len(history)}
 
 
+CATEGORIES: dict[str, list[str]] = {
+    "Vegetables": ["onion", "tomato", "spinach", "palak", "methi", "potato", "carrot", "capsicum", "bell pepper",
+                   "brinjal", "cauliflower", "gobi", "cabbage", "pea", "green peas", "bean", "cucumber", "pumpkin",
+                   "gourd", "okra", "bhindi", "beetroot", "radish", "mushroom", "broccoli", "corn", "lettuce",
+                   "garlic", "ginger", "green chilli", "coriander", "coriander leaves", "mint", "drumstick", "yam"],
+    "Dairy": ["milk", "buttermilk", "curd", "yogurt", "paneer", "cheese", "butter", "ghee", "cream", "khoya"],
+    "Grains & Pulses": ["rice", "wheat", "dal", "lentil", "flour", "bread", "roti", "oats", "poha", "semolina",
+                        "suji", "sooji", "maida", "besan", "moong", "chana", "chickpea", "rajma", "urad", "ragi",
+                        "jowar", "bajra", "millet", "quinoa", "vermicelli", "pasta", "noodles", "kidney bean"],
+    "Proteins": ["chicken", "egg", "fish", "mutton", "lamb", "prawn", "tofu", "soya", "soy chunks"],
+    "Fruits": ["banana", "apple", "mango", "orange", "papaya", "watermelon", "grape", "pomegranate", "guava",
+               "lemon", "lime", "pineapple", "strawberry", "date", "pear", "coconut"],
+    "Nuts & Seeds": ["almond", "cashew", "walnut", "pistachio", "peanut", "peanut butter", "sesame", "sesame seed",
+                     "flax seed", "chia seed", "raisin", "sunflower seed", "melon seed", "pumpkin seed"],
+    "Spices & Condiments": ["salt", "pepper", "cumin", "turmeric", "chilli", "masala", "oil", "sugar", "jaggery",
+                            "honey", "vinegar", "sauce", "mustard", "coriander powder", "coriander seed", "tamarind"],
+}
+_CATEGORY_WORDS = sorted(((kw, cat) for cat, kws in CATEGORIES.items() for kw in kws), key=lambda x: -len(x[0]))
+
+
+def shopping_category(name: str) -> str:
+    """Whole words only, longest match first: "peanut butter" is a nut, "coconut oil" an oil.
+    shortcut: keywords, not data; store a category per ingredient when the list needs to be exact."""
+    n = _norm_name(name)
+    if re.search(r"\b(?:oil|powder|sauce|masala)$", n) and "flour" not in n:
+        return "Spices & Condiments"
+    return next((cat for kw, cat in _CATEGORY_WORDS if re.search(rf"\b{kw}(?:e?s)?\b", n)), "Other")
+
+
 # ─── GET /api/v1/meal-plan/shopping-list ─────────────────────────────────
 
 @router.get("/shopping-list")
@@ -242,106 +247,60 @@ async def get_shopping_list(
 
     Returns 404 if no active plan exists.
     """
-    rec = (await session.execute(
-        select(Recommendation)
-        .where(Recommendation.patient_id == current_user.id, Recommendation.is_active == True)  # noqa: E712
-        .order_by(Recommendation.created_at.desc())
-        .limit(1)
-    )).scalars().first()
-    if rec is None:
+    rec, waiting = await visible_plan(session, current_user)
+    if rec is None and not waiting:
         raise HTTPException(status_code=404, detail="No active meal plan found")
 
-    today = date.today()
+    today = local_today()
 
-    # Confirmed choices, keyed by slot, with their dishes and bowl size.
-    choice_rows = (await session.execute(
-        select(PatientMealChoice.date, PatientMealChoice.meal_type,
-               PatientMealChoice.bowl_size, PatientMealChoiceDish.food_item_id)
-        .join(PatientMealChoiceDish, PatientMealChoiceDish.choice_id == PatientMealChoice.id)
-        .where(PatientMealChoice.patient_id == current_user.id,
-               PatientMealChoice.date >= today)
-    )).all()
-    chosen: dict[tuple, dict] = {}
-    for slot_date, meal_type, bowl_size, food_item_id in choice_rows:
-        entry = chosen.setdefault((slot_date, meal_type),
-                                  {"ids": [], "factor": BOWL_FACTORS.get(bowl_size or "medium", 1.0)})
-        entry["ids"].append(food_item_id)
-
-    # Recommended combo per remaining slot, used wherever nothing was confirmed.
-    combo_rows = (await session.execute(
-        select(WeeklyCombo.slot_date, WeeklyCombo.meal_type, WeeklyCombo.dishes)
-        .where(WeeklyCombo.recommendation_id == rec.id,
-               WeeklyCombo.combo_index == 0,
-               WeeklyCombo.slot_date >= today)
-    )).all()
-
-    slots: list[tuple[list[int], float]] = []
-    for slot_date, meal_type, dishes in combo_rows:
-        key = (slot_date, meal_type)
-        if key in chosen:
-            continue   # the confirmed choice wins; added below
-        slots.append(([fid for d in (dishes or []) if (fid := (d.get("food_id") or d.get("food_item_id")))], 1.0))
-    slots.extend((entry["ids"], entry["factor"]) for entry in chosen.values())
-    required = await _slots_ingredient_grams(session, slots)
+    # What the patient chose, then the first visible combination for every meal they haven't chosen yet.
+    chosen = await _choice_portions(
+        session, PatientMealChoice.patient_id == current_user.id, PatientMealChoice.date >= today)
+    slots = {(c.date, c.meal_type): portion for c, portion in chosen}
+    if rec is not None:
+        for combo in await visible_combos(session, current_user, rec.id, WeeklyCombo.slot_date >= today):
+            slots.setdefault((combo.slot_date, combo.meal_type), (_food_ids(combo.dishes), _portion(combo.dishes)))
+    required = await _slots_ingredient_grams(session, list(slots.values()))
 
     if not required:
         return {"total_items": 0, "grouped": {}}
 
-    # Subtract what's on hand. A NULL pantry quantity means the patient said they
-    # have it without saying how much -- take them at their word and mark it
-    # at_home rather than guessing a shortfall.
-    pantry = await _pantry_quantities(session, current_user.id)
+    # Subtract what's on hand, by name: the same food can have more than one ingredient row.
+    # A NULL pantry quantity means the patient said they have it without saying how much -- take
+    # them at their word and mark it at_home rather than guessing a shortfall.
+    # What a chosen meal already took from the pantry counts as on hand for that meal.
+    stock = list((await _pantry_quantities(session, current_user.id)).items())
+    stock += [(int(iid), grams) for c, _ in chosen for iid, grams in (c.pantry_used or {}).items()]
     names: dict[int, str] = {
         iid: nm for iid, nm in (await session.execute(
-            select(Ingredient.id, Ingredient.name).where(Ingredient.id.in_(required.keys()))
+            select(Ingredient.id, Ingredient.name).where(Ingredient.id.in_({*required, *(iid for iid, _ in stock)}))
         )).all()
     }
+    on_hand: dict[str, float] = {}
+    for iid, grams in stock:
+        key = _norm_name(names[iid])
+        on_hand[key] = on_hand.get(key, 0.0) + (float("inf") if grams is None else grams)
+    needed: dict[str, tuple[str, float]] = {}
+    for iid, needed_here in required.items():
+        key = _norm_name(names[iid])
+        name, so_far = needed.get(key, (names[iid], 0.0))
+        needed[key] = (name, so_far + needed_here)
 
-    aggregated: dict[str, dict] = {}
-    for iid, needed_g in required.items():
-        on_hand = pantry.get(iid, 0.0)
-        if iid in pantry and on_hand is None:
-            still_needed, at_home = 0.0, True
-        else:
-            still_needed = max(0.0, needed_g - (on_hand or 0.0))
-            at_home = still_needed == 0.0
-        name = names.get(iid) or "Unknown"
-        aggregated[name.lower()] = {
+    items: list[dict] = []
+    for key, (name, needed_g) in needed.items():
+        still_needed = max(0.0, needed_g - on_hand.get(key, 0.0))
+        items.append({
             "ingredient": name,
-            "quantity": round(still_needed if not at_home else needed_g),
+            "quantity": round(still_needed or needed_g),
             "unit": "g",
-            "at_home": at_home,
-        }
-
-    # Simple category heuristic based on keyword matching
-    CATEGORIES: dict[str, list[str]] = {
-        "Vegetables": ["onion", "tomato", "spinach", "potato", "carrot", "capsicum",
-                       "brinjal", "cauliflower", "cabbage", "peas", "beans", "cucumber",
-                       "garlic", "ginger", "green chilli", "coriander", "mint"],
-        "Dairy": ["milk", "curd", "yogurt", "paneer", "cheese", "butter", "ghee", "cream"],
-        "Grains & Pulses": ["rice", "wheat", "dal", "lentil", "flour", "bread", "roti",
-                            "oats", "poha", "semolina", "suji", "maida", "besan",
-                            "moong", "chana", "rajma", "urad"],
-        "Proteins": ["chicken", "egg", "fish", "mutton", "prawn", "tofu", "soya"],
-        "Fruits": ["banana", "apple", "mango", "orange", "papaya", "watermelon",
-                   "grapes", "pomegranate", "guava", "lemon"],
-        "Spices & Condiments": ["salt", "pepper", "cumin", "turmeric", "chilli", "masala",
-                                "oil", "sugar", "honey", "vinegar", "sauce", "mustard"],
-    }
+            "at_home": still_needed == 0,
+        })
 
     grouped: dict[str, list] = {cat: [] for cat in CATEGORIES}
     grouped["Other"] = []
 
-    for item in aggregated.values():
-        name_lower = item["ingredient"].lower()
-        assigned = False
-        for category, keywords in CATEGORIES.items():
-            if any(kw in name_lower for kw in keywords):
-                grouped[category].append(item)
-                assigned = True
-                break
-        if not assigned:
-            grouped["Other"].append(item)
+    for item in items:
+        grouped[shopping_category(item["ingredient"])].append(item)
 
     # Remove empty categories
     grouped = {k: v for k, v in grouped.items() if v}
@@ -394,9 +353,6 @@ async def toggle_ingredient_at_home(
     }
 
 
-_VALID_MEAL_TYPES = {"Breakfast", "Lunch", "Dinner"}
-
-
 # ─── GET /api/v1/meal-plan/pantry ────────────────────────────────────────
 # Pantry-first meal planning: the ingredient catalogue the patient can mark as "have".
 # Returns the top ~80 non-staple ingredients by recipe frequency (the ones that actually
@@ -418,11 +374,10 @@ async def _pantry_have_ids(session: AsyncSession, patient_id: int) -> set[int]:
 
 
 async def _pantry_quantities(session: AsyncSession, patient_id: int) -> dict[int, float | None]:
-    """ingredient_id -> grams on hand (None = have it, amount unknown).
-    Includes zero rows so callers can tell "out of stock" from "never tracked"."""
+    """ingredient_id -> grams on hand (None = have it, amount unknown). Only what is in stock."""
     rows = await session.execute(
         select(PatientPantry.ingredient_id, PatientPantry.quantity_g)
-        .where(PatientPantry.patient_id == patient_id)
+        .where(PatientPantry.patient_id == patient_id, _PANTRY_IN_STOCK)
     )
     return {iid: (float(q) if q is not None else None) for iid, q in rows}
 
@@ -431,56 +386,50 @@ async def _pantry_set(
     session: AsyncSession, patient_id: int, ingredient_id: int,
     have: bool, quantity_g: float | None = None,
 ) -> None:
-    """Shared upsert/delete behind both /pantry/toggle and /shopping-list/toggle.
+    """Shared by /pantry/toggle and /shopping-list/toggle.
 
-    do_update rather than do_nothing: re-toggling an ingredient the patient
-    already has must be able to correct its quantity, and passing no quantity
-    resets it to NULL ("have it, amount unknown") rather than keeping a stale
-    number the patient never confirmed."""
-    if have:
-        await session.execute(
-            pg_insert(PatientPantry)
-            .values(patient_id=patient_id, ingredient_id=ingredient_id, quantity_g=quantity_g)
-            .on_conflict_do_update(
-                constraint="uq_patient_pantry",
-                set_={"quantity_g": quantity_g},
-            )
+    Unticking keeps the row and its amount, so ticking again by mistake or after shopping brings
+    the amount back. An amount that was used up (0) becomes NULL: "have it, amount unknown"."""
+    if not have:
+        await session.execute(sa_update(PatientPantry).values(in_stock=False).where(
+            PatientPantry.patient_id == patient_id, PatientPantry.ingredient_id == ingredient_id))
+        return
+    if await session.get(Ingredient, ingredient_id) is None:
+        raise HTTPException(status_code=404, detail="Ingredient not found")
+    await session.execute(
+        pg_insert(PatientPantry)
+        .values(patient_id=patient_id, ingredient_id=ingredient_id, quantity_g=quantity_g, in_stock=True)
+        .on_conflict_do_update(
+            constraint="uq_patient_pantry",
+            set_={"in_stock": True,
+                  "quantity_g": func.nullif(PatientPantry.quantity_g, 0) if quantity_g is None else quantity_g},
         )
-    else:
-        await session.execute(
-            sa_delete(PatientPantry).where(
-                PatientPantry.patient_id == patient_id,
-                PatientPantry.ingredient_id == ingredient_id,
-            )
-        )
-    await session.flush()
-
-
-async def _dish_ingredient_grams(
-    session: AsyncSession, food_item_ids: list[int], scale: float,
-) -> dict[int, float]:
-    """ingredient_id -> total grams for these dishes at this serving scale.
-    Staples are dropped: they never enter the pantry catalogue, so there is
-    nothing to deduct from and nothing worth putting on a shopping list."""
-    if not food_item_ids:
-        return {}
-    rows = await session.execute(
-        select(RecipeIngredient.ingredient_id, Ingredient.name, RecipeIngredient.quantity_g)
-        .join(Ingredient, Ingredient.id == RecipeIngredient.ingredient_id)
-        .where(RecipeIngredient.food_item_id.in_(food_item_ids))
     )
-    out: dict[int, float] = {}
-    for iid, name, grams in rows:
-        if is_staple(name):
-            continue
-        out[iid] = out.get(iid, 0.0) + float(grams or 0) * scale
+
+
+async def _choice_portions(session: AsyncSession, *where) -> list[tuple[PatientMealChoice, tuple[list[int], float]]]:
+    """Confirmed meals with their dish ids and size: 1.0 = one standard serving of each dish."""
+    choices = (await session.execute(select(PatientMealChoice).where(*where))).scalars().all()
+    dishes: dict[int, list] = {}
+    for cid, fid, cal in await session.execute(
+        select(PatientMealChoiceDish.choice_id, PatientMealChoiceDish.food_item_id, PatientMealChoiceDish.calories)
+        .where(PatientMealChoiceDish.choice_id.in_([c.id for c in choices]))
+    ):
+        dishes.setdefault(cid, []).append((fid, float(cal or 0)))
+    out = []
+    for c in choices:
+        standard = sum(cal for _, cal in dishes.get(c.id, []))
+        scale = float(c.actual_calories or 0) / standard if standard and c.actual_calories else BOWL_FACTORS.get(c.bowl_size or "medium", 1.0)
+        out.append((c, ([fid for fid, _ in dishes.get(c.id, [])], scale)))
     return out
 
 
 async def _slots_ingredient_grams(
     session: AsyncSession, slots: list[tuple[list[int], float]],
 ) -> dict[int, float]:
-    """_dish_ingredient_grams summed over many (food_item_ids, scale) slots with one query."""
+    """ingredient_id -> total grams over many (food_item_ids, scale) meals, with one query.
+    Staples are dropped: they never enter the pantry catalogue, so there is nothing to
+    deduct from and nothing worth putting on a shopping list."""
     all_ids = {fid for ids, _ in slots for fid in ids}
     if not all_ids:
         return {}
@@ -500,62 +449,59 @@ async def _slots_ingredient_grams(
     return out
 
 
-async def _apply_pantry_delta(
-    session: AsyncSession, patient_id: int,
-    new_grams: dict[int, float], old_grams: dict[int, float],
-) -> None:
-    """Draw the pantry down by (new - old) grams per ingredient.
+async def _use_from_pantry(
+    session: AsyncSession, patient_id: int, needed: dict[int, float], put_back: dict[str, float],
+) -> dict[str, float]:
+    """Return what the replaced choice took, take what the new one needs, and say what was really taken.
 
-    Only rows that already exist AND carry a known quantity are touched:
-      - an ingredient the patient never added has nothing to deduct from
-      - a NULL quantity means "have it, amount unknown", and subtracting from
-        an unknown would fabricate a number
-    Clamped at 0 in SQL rather than in Python so concurrent confirms can't race
-    the value negative — the CHECK constraint would reject that anyway."""
-    deltas = {
-        iid: new_grams.get(iid, 0.0) - old_grams.get(iid, 0.0)
-        for iid in set(new_grams) | set(old_grams)
-    }
-    for iid, delta in deltas.items():
-        if delta == 0:
-            continue
-        await session.execute(
-            sa_update(PatientPantry)
-            .where(
-                PatientPantry.patient_id == patient_id,
-                PatientPantry.ingredient_id == iid,
-                PatientPantry.quantity_g.is_not(None),
-            )
-            .values(quantity_g=func.greatest(PatientPantry.quantity_g - delta, 0))
-        )
+    Rows with an unknown amount are left alone: subtracting from an unknown would invent data.
+    A row can't go below zero, so the real amount can be less than needed, and only that much
+    may ever be put back."""
+    rows = (await session.execute(
+        select(PatientPantry).where(
+            PatientPantry.patient_id == patient_id, PatientPantry.quantity_g.is_not(None),
+            PatientPantry.ingredient_id.in_({*needed, *map(int, put_back)}),
+        ).order_by(PatientPantry.id).with_for_update().execution_options(populate_existing=True)
+    )).scalars().all()
+    taken = {}
+    for row in rows:
+        stock = float(row.quantity_g or 0) + put_back.get(str(row.ingredient_id), 0.0)
+        use = min(stock, needed.get(row.ingredient_id, 0.0)) if row.in_stock else 0.0
+        row.quantity_g = Decimal(str(round(stock - use, 2)))
+        if use:
+            taken[str(row.ingredient_id)] = round(use, 2)
     await session.flush()
+    return taken
 
 
 @router.get("/pantry")
 async def get_pantry(
     current_user: Patient = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
-    search: str | None = Query(None),
+    search: str | None = Query(None, max_length=100),
 ):
     quantities = await _pantry_quantities(session, current_user.id)
-    have_ids = {iid for iid, q in quantities.items() if q is None or q > 0}
+    have_ids = set(quantities)
 
     freq = func.count(RecipeIngredient.id)
     stmt = (
         select(Ingredient.id, Ingredient.name, Ingredient.name_hindi, freq.label("c"))
         .join(RecipeIngredient, RecipeIngredient.ingredient_id == Ingredient.id)
         .group_by(Ingredient.id, Ingredient.name, Ingredient.name_hindi)
-        .order_by(freq.desc())
+        # what the patient has always comes first, however rare it is in recipes
+        .order_by(Ingredient.id.in_(have_ids).desc(), freq.desc(), Ingredient.id)
     )
     if search and search.strip():
-        stmt = stmt.where(Ingredient.name.ilike(f"%{search.strip()}%")).limit(_PANTRY_SEARCH_LIMIT * 3)
+        word = search.strip()
+        stmt = stmt.where(or_(Ingredient.name.icontains(word, autoescape=True),
+                              Ingredient.name_hindi.icontains(word, autoescape=True))).limit(_PANTRY_SEARCH_LIMIT * 3)
     else:
-        stmt = stmt.limit(_PANTRY_CATALOGUE_LIMIT * 3)   # over-fetch; staples are dropped below
+        stmt = stmt.limit(_PANTRY_CATALOGUE_LIMIT * 3 + len(have_ids))   # over-fetch; staples are dropped below
 
-    cap = _PANTRY_SEARCH_LIMIT if (search and search.strip()) else _PANTRY_CATALOGUE_LIMIT
+    cap = _PANTRY_SEARCH_LIMIT if (search and search.strip()) else _PANTRY_CATALOGUE_LIMIT + len(have_ids)
     items = []
     for iid, name, name_hindi, _c in (await session.execute(stmt)).all():
-        if is_staple(name):
+        if is_staple(name) and iid not in have_ids:
             continue
         items.append({
             "ingredient_id": iid,
@@ -577,12 +523,10 @@ async def toggle_pantry_item(
     session: AsyncSession = Depends(get_db),
     ingredient_id: int = Query(...),
     have: bool = Query(...),
-    quantity_g: float | None = Query(None, ge=0),
+    quantity_g: float | None = Query(None, ge=0, le=100_000),
 ):
-    """Insert a pantry row if `have`, delete it if not. Idempotent.
-
-    `quantity_g` is optional — omitting it stores NULL, which means "have it,
-    amount unknown" and is exactly the pre-quantity behaviour."""
+    """Tick or untick a pantry item. Idempotent. Without `quantity_g` a remembered amount is kept,
+    or it is stored as "have it, amount unknown"."""
     await _pantry_set(session, current_user.id, ingredient_id, have, quantity_g)
     return {"ingredient_id": ingredient_id, "have": have, "quantity_g": quantity_g}
 
@@ -598,13 +542,13 @@ def _suggestion_plan(condition: str):
     if condition == "Osteoporosis":
         return (Ingredient.calcium_per_100g, "calcium-rich")
     if condition in ("Type 2 Diabetes", "Pre-diabetes"):
-        return (Ingredient.fiber_per_100g, "high-fibre — blunts glucose")
+        return (Ingredient.fiber_per_100g, "high-fibre")
     if condition == "PCOS/PCOD":
-        return (Ingredient.fiber_per_100g, "high-fibre — helps insulin resistance")
+        return (Ingredient.fiber_per_100g, "high-fibre")
     if condition == "High Cholesterol":
-        return (Ingredient.fiber_per_100g, "high-fibre — helps lower cholesterol")
+        return (Ingredient.fiber_per_100g, "high-fibre")
     if condition == "Heart Disease":
-        return (Ingredient.fiber_per_100g, "high-fibre — heart-healthy")
+        return (Ingredient.fiber_per_100g, "high-fibre")
     return None
 
 
@@ -623,6 +567,7 @@ async def pantry_suggestions(
     if not plans:
         return {"items": []}
 
+    avoid = restrictions(current_user.food_allergies, current_user.medical_conditions)
     out: dict = {}
     for col, reason in plans:
         # Require the ingredient to appear in >=3 recipes so we surface real foods, not
@@ -638,7 +583,8 @@ async def pantry_suggestions(
         )
         added = 0
         for iid, name, name_hindi in rows:
-            if iid in have_ids or iid in out or is_staple(name):
+            if (iid in have_ids or iid in out or is_staple(name)
+                    or matches(avoid, name) or label_problem(current_user.diet_type, [name])):
                 continue
             out[iid] = {"ingredient_id": iid, "name": name, "name_hindi": name_hindi, "reason": reason}
             added += 1
@@ -649,14 +595,11 @@ async def pantry_suggestions(
 
 # ─── POST /api/v1/meal-plan/confirm-choice ───────────────────────────────
 
-_VALID_BOWL_SIZES = {"small", "medium", "large"}
-
 class ConfirmChoiceInput(BaseModel):
-    food_item_ids: list[int]
+    weekly_combo_id: int
     date: date
-    meal_type: str
-    weekly_combo_id: int | None = None
-    bowl_size: str | None = None  # 'small' | 'medium' | 'large'; defaults to 'medium'
+    meal_type: Literal["Breakfast", "Lunch", "Dinner"]
+    bowl_size: Literal["small", "medium", "large"] | None = None   # defaults to 'medium'
 
 
 @router.post("/confirm-choice")
@@ -666,87 +609,33 @@ async def confirm_meal_choice(
     session: AsyncSession = Depends(get_db),
 ):
     """
-    Records patient's confirmed combo choice for a meal slot (plan-time, not a consumption log).
-    Accepts 1 or more food_item_ids (N dishes for a combo). One choice per (patient, date,
-    meal_type) — upserts on conflict. Re-confirm rebuilds child dish rows atomically.
+    Records the combination a patient picked for a meal (plan-time, not a consumption log).
+    The dishes come from the plan, never from the request, so only food the doctor approved and
+    that is still safe can be chosen. One choice per (patient, date, meal_type): choosing again
+    replaces it.
     """
-    if body.meal_type not in _VALID_MEAL_TYPES:
-        raise HTTPException(
-            status_code=422,
-            detail=f"meal_type must be one of {sorted(_VALID_MEAL_TYPES)}",
-        )
-    if body.bowl_size is not None and body.bowl_size not in _VALID_BOWL_SIZES:
-        raise HTTPException(status_code=422, detail="bowl_size must be small, medium, or large")
-    if not body.food_item_ids:
-        raise HTTPException(status_code=422, detail="food_item_ids must not be empty")
+    rec, _ = await visible_plan(session, current_user)
+    combos = [] if rec is None else await visible_combos(
+        session, current_user, rec.id, WeeklyCombo.id == body.weekly_combo_id,
+        WeeklyCombo.slot_date == body.date, WeeklyCombo.meal_type == body.meal_type)
+    if not combos:
+        raise HTTPException(status_code=404, detail="This option is no longer in your plan. Refresh to see today's options.")
+    plan_dishes = [d for d in combos[0].dishes if d.get("food_id")]
+    food_ids = _food_ids(plan_dishes)
+    if not food_ids:
+        raise HTTPException(status_code=422, detail="This option can't be saved. Ask your doctor to add it again.")
 
-    # Fetch all food items in one query
-    fi_result = await session.execute(
-        select(FoodItem).where(FoodItem.id.in_(body.food_item_ids))
-    )
-    confirmed_items = list(fi_result.scalars().all())
-    if len(confirmed_items) != len(body.food_item_ids):
-        raise HTTPException(status_code=404, detail="One or more food_item_ids not found")
-
-    # Validate none are blocked (one query)
-    blocked_result = await session.execute(
-        select(PatientDishPreferences.food_item_id)
-        .where(
-            PatientDishPreferences.patient_id == current_user.id,
-            PatientDishPreferences.food_item_id.in_(body.food_item_ids),
-            PatientDishPreferences.preference_type == "block",
-        )
-    )
-    blocked_found = list(blocked_result.scalars().all())
-    if blocked_found:
-        raise HTTPException(status_code=422, detail=f"Dish(es) {blocked_found} are blocked for this patient")
-
-    # v2 path: verify combo ownership + meal_time_tags
-    if body.weekly_combo_id is not None:
-        combo_check = await session.execute(
-            select(WeeklyCombo)
-            .join(Recommendation, WeeklyCombo.recommendation_id == Recommendation.id)
-            .where(
-                WeeklyCombo.id == body.weekly_combo_id,
-                Recommendation.patient_id == current_user.id,
-            )
-        )
-        target_combo = combo_check.scalars().first()
-        if target_combo is None:
-            raise HTTPException(status_code=404, detail="weekly_combo_id not found or not owned by this patient")
-        combo_meal_type = target_combo.meal_type
-        invalid = [fi.id for fi in confirmed_items if combo_meal_type not in (fi.meal_time_tags or [])]
-        if invalid:
-            raise HTTPException(
-                status_code=400,
-                detail={"error": "meal_time_mismatch", "message": "One or more dishes not valid for this meal type"},
-            )
-
-    total_calories = sum(float(fi.cal_per_serving) for fi in confirmed_items)
-    primary_food_item_id = body.food_item_ids[0]
+    total_calories = sum(map(_scaled, plan_dishes))
+    primary_food_item_id = food_ids[0]
     resolved_bowl_size = body.bowl_size or "medium"
     bowl_factor = BOWL_FACTORS[resolved_bowl_size]
 
-    # Read the choice being replaced BEFORE the upsert overwrites it. This slot
-    # upserts on uq_pmc_patient_date_meal, so without crediting the previous
-    # dishes back, every re-pick would deduct again and drain the pantry.
-    prev_result = await session.execute(
-        select(PatientMealChoice).where(
-            PatientMealChoice.patient_id == current_user.id,
-            PatientMealChoice.date == body.date,
-            PatientMealChoice.meal_type == body.meal_type,
-        )
-    )
-    prev_choice = prev_result.scalars().first()
-    prev_food_ids: list[int] = []
-    prev_factor = 1.0
-    if prev_choice is not None:
-        prev_factor = BOWL_FACTORS.get(prev_choice.bowl_size or "medium", 1.0)
-        prev_rows = await session.execute(
-            select(PatientMealChoiceDish.food_item_id)
-            .where(PatientMealChoiceDish.choice_id == prev_choice.id)
-        )
-        prev_food_ids = [r[0] for r in prev_rows]
+    # Two taps at once would both read the same old choice and take the ingredients out twice.
+    await session.execute(select(func.pg_advisory_xact_lock(1, current_user.id)))
+    # Read what the replaced choice took BEFORE the upsert overwrites it.
+    put_back = await session.scalar(select(PatientMealChoice.pantry_used).where(
+        PatientMealChoice.patient_id == current_user.id, PatientMealChoice.date == body.date,
+        PatientMealChoice.meal_type == body.meal_type)) or {}
 
     stmt = pg_insert(PatientMealChoice).values(
         patient_id=current_user.id,
@@ -775,40 +664,28 @@ async def confirm_meal_choice(
     await session.execute(
         sa_delete(PatientMealChoiceDish).where(PatientMealChoiceDish.choice_id == choice_id)
     )
-    for fi in confirmed_items:
+    for d in plan_dishes:
         session.add(PatientMealChoiceDish(
-            choice_id=choice_id,
-            food_item_id=fi.id,
-            slot_type=fi.slot_type,
-            calories=float(fi.cal_per_serving),
+            choice_id=choice_id, food_item_id=d["food_id"], slot_type=d.get("slot_type"),
+            calories=float(d.get("calories", 0)),   # one standard serving; the parent has the real total
         ))
     await session.flush()
 
-    # ── Pantry auto-deduct ────────────────────────────────────────────────
-    # Net delta, not a raw subtraction: credit back what the previous choice for
-    # this slot reserved, then charge the new one. Re-confirming the same combo
-    # nets to zero, which is what makes this endpoint safe to call repeatedly.
-    await _apply_pantry_delta(
-        session,
-        current_user.id,
-        new_grams=await _dish_ingredient_grams(session, body.food_item_ids, bowl_factor),
-        old_grams=await _dish_ingredient_grams(session, prev_food_ids, prev_factor),
-    )
+    # ── Pantry: put back what the previous choice for this meal took, then take this one's ingredients
+    taken = await _use_from_pantry(
+        session, current_user.id,
+        await _slots_ingredient_grams(session, [(food_ids, _portion(plan_dishes) * bowl_factor)]), put_back)
+    await session.execute(
+        sa_update(PatientMealChoice).values(pantry_used=taken).where(PatientMealChoice.id == choice_id))
 
-    consumed_result = await session.execute(
-        select(func.coalesce(func.sum(PatientMealChoice.calories), 0.0))
-        .where(
-            PatientMealChoice.patient_id == current_user.id,
-            PatientMealChoice.date == body.date,
-        )
-    )
-    calories_remaining = float(current_user.tdee or 2000) - float(consumed_result.scalar() or 0)
+    eaten = (await nutrition_by_day(session, current_user.id, body.date, body.date)).get(body.date, {})
+    calories_remaining = current_user.daily_calorie_target - eaten.get("calories", 0)
 
     return {
-        "food_item_ids": body.food_item_ids,
+        "food_item_ids": food_ids,
         "date": str(body.date),
         "meal_type": body.meal_type,
-        "calories": round(total_calories, 2),
+        "calories": round(total_calories * bowl_factor, 2),
         "calories_remaining_today": round(calories_remaining, 1),
     }
 
@@ -831,8 +708,9 @@ async def get_daily_choices(
             PatientMealChoice.id,
             PatientMealChoice.meal_type,
             PatientMealChoice.food_item_id,
-            PatientMealChoice.calories,
+            func.coalesce(PatientMealChoice.actual_calories, PatientMealChoice.calories),
             PatientMealChoice.weekly_combo_id,
+            PatientMealChoice.bowl_size,
             FoodItem.recipe_name,
         )
         .join(FoodItem, FoodItem.id == PatientMealChoice.food_item_id)
@@ -874,12 +752,13 @@ async def get_daily_choices(
         {
             "meal_type": meal_type,
             "food_item_id": food_item_id,
-            "calories": float(calories),
+            "calories": float(calories or 0),
+            "bowl_size": bowl_size,
             "weekly_combo_id": weekly_combo_id,
             "recipe_name": recipe_name,
             "dishes": dishes_by_choice.get(cid, []),
         }
-        for cid, meal_type, food_item_id, calories, weekly_combo_id, recipe_name in rows
+        for cid, meal_type, food_item_id, calories, weekly_combo_id, bowl_size, recipe_name in rows
     ]
     return {"date": str(plan_date), "choices": choices}
 
@@ -894,22 +773,15 @@ async def get_combo_dishes(
 ):
     """
     Returns enriched dish data for a weekly combo — per-dish macros + ingredients.
-    Security: combo must belong to an active recommendation for the requesting patient.
+    Only for combinations the patient can see in the week view.
     """
-    combo_result = await session.execute(
-        select(WeeklyCombo)
-        .join(Recommendation, WeeklyCombo.recommendation_id == Recommendation.id)
-        .where(
-            WeeklyCombo.id == combo_id,
-            Recommendation.patient_id == current_user.id,
-        )
-    )
-    combo = combo_result.scalars().first()
-    if combo is None:
-        raise HTTPException(status_code=404, detail="Combo not found or not owned by this patient")
+    rec, _ = await visible_plan(session, current_user)
+    combos = [] if rec is None else await visible_combos(session, current_user, rec.id, WeeklyCombo.id == combo_id)
+    if not combos:
+        raise HTTPException(status_code=404, detail="This option is not in your current plan")
 
-    dishes_jsonb: list[dict] = combo.dishes or []
-    food_item_ids = [d["food_item_id"] for d in dishes_jsonb if d.get("food_item_id")]
+    dishes_jsonb: list[dict] = combos[0].dishes or []
+    food_item_ids = _food_ids(dishes_jsonb)
 
     fi_result = await session.execute(
         select(FoodItem)
@@ -920,7 +792,8 @@ async def get_combo_dishes(
 
     enriched = []
     for dish in dishes_jsonb:
-        fid = dish.get("food_item_id")
+        fid = dish.get("food_id")
+        size = float(dish.get("factor") or 1)   # the plan's portion, as in the week view
         fi = fi_map.get(fid)  # type: ignore[arg-type]
         # fi_map keys off FoodItem.id, typed Column[int] on this legacy-style
         # class (DO NOT MODIFY, see CLAUDE.md); dict.get() works fine at runtime.
@@ -928,13 +801,13 @@ async def get_combo_dishes(
             "food_item_id": fid,
             "recipe_name": fi.recipe_name if fi else dish.get("recipe_name", ""),
             "slot_type": fi.slot_type if fi else dish.get("slot_type", ""),
-            "calories": float(fi.cal_per_serving) if fi else float(dish.get("calories", 0)),
-            "protein": float(fi.protein_per_serving) if fi else 0.0,
-            "carbs": float(fi.carbs_per_serving) if fi else 0.0,
-            "fat": float(fi.fat_per_serving) if fi else 0.0,
+            "calories": round(_scaled(dish), 1),
+            "protein": float(fi.protein_per_serving) * size if fi else 0.0,
+            "carbs": float(fi.carbs_per_serving) * size if fi else 0.0,
+            "fat": float(fi.fat_per_serving) * size if fi else 0.0,
             # Stage 2: recipe_ingredients is authoritative; food_items.ingredients JSONB deprecated
             "ingredients": [
-                {"name": ri.ingredient.name, "amount_g": float(ri.quantity_g)}
+                {"name": ri.ingredient.name, "amount_g": round(float(ri.quantity_g) * size, 1)}
                 for ri in fi.recipe_ingredients
             ] if fi else [],
         })
@@ -968,11 +841,12 @@ async def list_beverages(
     # Dedup by recipe_name: keep one row per name (lowest id = most original entry)
     dedup_subq = (
         select(func.min(FoodItem.id))
-        .where(FoodItem.slot_type == "beverage", FoodItem.cal_per_serving < 300)
+        .where(FoodItem.slot_type == "beverage", FoodItem.cal_per_serving < 300,
+               FoodItem.is_verified.is_(True), FoodItem.deleted_at.is_(None))
         .group_by(FoodItem.recipe_name)
         .scalar_subquery()
     )
-    result = await session.execute(
+    rows = (await session.execute(
         select(
             FoodItem.id, FoodItem.recipe_name, FoodItem.cal_per_serving,
             FoodItem.protein_per_serving, FoodItem.carbs_per_serving,
@@ -980,7 +854,8 @@ async def list_beverages(
         )
         .where(FoodItem.id.in_(dedup_subq))
         .order_by(FoodItem.cal_per_serving.asc())
-    )
+    )).all()
+    unsafe = await dish_conflicts(session, current_user, [{"food_id": r.id} for r in rows])
     return {
         "beverages": [
             {
@@ -992,6 +867,6 @@ async def list_beverages(
                 "fat": float(f) if f is not None else 0.0,
                 "fiber": float(fb) if fb is not None else 0.0,
             }
-            for fid, name, cal, p, c, f, fb in result
+            for (fid, name, cal, p, c, f, fb), conflicts in zip(rows, unsafe, strict=True) if not conflicts
         ]
     }

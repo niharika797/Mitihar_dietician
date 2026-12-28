@@ -282,6 +282,15 @@ class Patient(Base):
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
+    @property
+    def daily_calorie_target(self) -> float:
+        """What to eat in a day: the same number the plan generator aims for."""
+        from ..services.meal_generator.calculations import daily_energy_target
+        if not self.tdee:
+            return 2000.0
+        return round(daily_energy_target(
+            float(self.tdee), float(self.bmi or 0), self.gender, self.health_goals, self.pace_preference), 2)
+
     # relationships
     doctor: Mapped["Doctor | None"] = relationship("Doctor", back_populates="patients", foreign_keys=[doctor_id])
     recommendations: Mapped[list["Recommendation"]] = relationship("Recommendation", back_populates="patient")
@@ -727,7 +736,7 @@ class MealRating(Base):
 
     __table_args__ = (
         UniqueConstraint("patient_id", "food_item_id", "recommendation_id",
-                         name="uq_meal_rating"),
+                         name="uq_meal_rating", postgresql_nulls_not_distinct=True),
         Index("idx_mr_patient", "patient_id"),
         Index("idx_mr_food",    "food_item_id"),
     )
@@ -909,6 +918,8 @@ class PatientPantry(Base):
     patient_id: Mapped[int] = mapped_column(Integer, ForeignKey("patients.id", ondelete="CASCADE"), nullable=False)
     ingredient_id: Mapped[int] = mapped_column(Integer, ForeignKey("ingredients.id", ondelete="CASCADE"), nullable=False)
     quantity_g: Mapped[Decimal | None] = mapped_column(Numeric(8, 2), nullable=True)
+    # False = unticked by the patient. The row stays so the amount is still there when they tick it again.
+    in_stock: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), default=True, nullable=False)
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     patient: Mapped["Patient"] = relationship("Patient")
@@ -938,7 +949,9 @@ class PatientMealChoice(Base):
     weekly_combo_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("weekly_combos.id", ondelete="SET NULL"), nullable=True)
     # NULL for v1 legacy choices; points to the selected combo for v2
     bowl_size: Mapped[str | None] = mapped_column(String(6), nullable=True)   # 'small' | 'medium' | 'large' (PD-9)
-    actual_calories: Mapped[Decimal | None] = mapped_column(Numeric(7, 2), nullable=True)   # bowl_multiplier × cal_per_serving
+    actual_calories: Mapped[Decimal | None] = mapped_column(Numeric(7, 2), nullable=True)   # bowl_multiplier × calories
+    # {ingredient_id: grams} really taken from the pantry, so choosing again puts back exactly that
+    pantry_used: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
     patient: Mapped["Patient"] = relationship("Patient")
     food_item: Mapped["FoodItem"] = relationship("FoodItem")

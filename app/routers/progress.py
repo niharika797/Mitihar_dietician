@@ -1,15 +1,16 @@
 import logging
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.clock import local_today
 from ..core.limiter import limiter
-from ..services.user_service import get_current_user
+from ..services.user_service import get_current_user, refresh_body_numbers
 from ..services.progress_service import (
     log_meal, log_water, log_steps, log_weight, log_activity,
     get_today_summary, get_weekly_summary,
-    calculate_and_store_calorie_adjustment,
     update_meal_log, delete_meal_log,
     get_weight_history, get_weekly_report, calculate_and_store_streak,
     calculate_adherence, check_weight_update_allowed,
@@ -36,19 +37,6 @@ async def post_log_meal(
 ):
     """Log a meal consumed by the user."""
     await log_meal(session, current_user.id, meal.model_dump())
-
-    # Trigger calorie adjustment calculation if today's total crosses 80% of TDEE
-    if current_user.tdee:
-        summary = await get_today_summary(session, current_user.id)
-        today_calories = summary["total_calories"]
-        threshold = float(current_user.tdee) * 0.80
-        if today_calories >= threshold:
-            await calculate_and_store_calorie_adjustment(
-                session,
-                current_user.id,
-                float(current_user.tdee),
-                today_calories,
-            )
 
     return {"message": "Meal logged successfully"}
 
@@ -79,38 +67,11 @@ async def post_log_steps(
     return {"message": "Steps logged successfully"}
 
 
-async def _handle_weight_change(session: AsyncSession, current_user: Patient, new_weight: float):
-    from sqlalchemy import update as sa_update
-    from ..models.db_models import Patient as PatientModel
-    from ..services.meal_generator.calculations import calculate_bmr, calculate_tdee, calculate_bmi
-
-    if current_user.date_of_birth:
-        from datetime import date as _date
-        dob = current_user.date_of_birth
-        today = _date.today()
-        age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-    else:
-        age = 30
-
-    height = float(current_user.height_cm) if current_user.height_cm else 170.0
-    activity = getattr(current_user, "activity_level", "Lightly Active")
-
-    new_bmr = calculate_bmr(current_user.gender, float(new_weight), height, age)
-    new_tdee = calculate_tdee(new_bmr, activity)
-    new_bmi = calculate_bmi(height, float(new_weight))
-
-    await session.execute(
-        sa_update(PatientModel)
-        .where(PatientModel.id == current_user.id)
-        .values(
-            weight_kg=new_weight,
-            bmi=round(new_bmi, 2),
-            bmr=round(new_bmr, 2),
-            tdee=round(new_tdee, 2),
-        )
-    )
+async def _handle_weight_change(session: AsyncSession, current_user: Patient, new_weight: float) -> None:
+    """The approved plan is kept: only BMI, BMR and TDEE follow the new weight."""
+    current_user.weight_kg = Decimal(str(new_weight))
+    refresh_body_numbers(current_user)
     await session.flush()
-    # The approved plan is kept: only the targets (BMI/BMR/TDEE) follow the new weight.
 
 
 @router.post("/log/weight")
@@ -154,9 +115,9 @@ async def get_today_stats(
     current_user: Patient = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
-    """Get summarised stats for today — uses patient.tdee instead of hardcoded 2000."""
+    """Get summarised stats for today — the target is the one the plan is built for."""
     summary = await get_today_summary(session, current_user.id)
-    target = float(current_user.tdee) if current_user.tdee else 2000.0
+    target = current_user.daily_calorie_target
 
     return {
         "calories": {
@@ -168,6 +129,7 @@ async def get_today_stats(
             "protein": summary["protein_g"],
             "carbs": summary["carbs_g"],
             "fat": summary["fat_g"],
+            "fiber": summary["fiber_g"],
         },
         "water_intake": {
             "glasses": summary["water_glasses"],
@@ -250,8 +212,7 @@ async def update_water_log(
 ):
     """Overwrite today's water glass count (replaces, does not add)."""
     from ..services.progress_service import _get_or_create_progress
-    from datetime import date as _date
-    row = await _get_or_create_progress(session, current_user.id, _date.today())
+    row = await _get_or_create_progress(session, current_user.id, local_today())
     row.water_glasses = water.glasses
     await session.flush()
     return {"message": "Water log updated", "glasses": water.glasses}
@@ -267,8 +228,7 @@ async def update_steps_log(
 ):
     """Overwrite today's step count (replaces, does not add)."""
     from ..services.progress_service import _get_or_create_progress
-    from datetime import date as _date
-    row = await _get_or_create_progress(session, current_user.id, _date.today())
+    row = await _get_or_create_progress(session, current_user.id, local_today())
     row.steps = steps.steps
     await session.flush()
     return {"message": "Steps log updated", "steps": steps.steps}
@@ -285,9 +245,8 @@ async def update_weight_log(
     """Overwrite today's logged weight (once per 28 days; same-day corrections allowed)."""
     await check_weight_update_allowed(session, current_user)
     from ..services.progress_service import _get_or_create_progress
-    from datetime import date as _date
     from decimal import Decimal
-    row = await _get_or_create_progress(session, current_user.id, _date.today())
+    row = await _get_or_create_progress(session, current_user.id, local_today())
     row.weight_kg = Decimal(str(weight.weight))
     await session.flush()
     await _handle_weight_change(session, current_user, weight.weight)
@@ -303,8 +262,7 @@ async def delete_water_log(
 ):
     """Reset today's water log to 0."""
     from ..services.progress_service import _get_or_create_progress
-    from datetime import date as _date
-    row = await _get_or_create_progress(session, current_user.id, _date.today())
+    row = await _get_or_create_progress(session, current_user.id, local_today())
     row.water_glasses = 0
     await session.flush()
     return {"message": "Water log reset"}
@@ -319,8 +277,7 @@ async def delete_steps_log(
 ):
     """Reset today's step log to 0."""
     from ..services.progress_service import _get_or_create_progress
-    from datetime import date as _date
-    row = await _get_or_create_progress(session, current_user.id, _date.today())
+    row = await _get_or_create_progress(session, current_user.id, local_today())
     row.steps = 0
     await session.flush()
     return {"message": "Steps log reset"}
@@ -347,8 +304,11 @@ async def rate_meal(
     This prevents a patient from anchoring their rating to another patient's
     recommendation row and poisoning the RL reward signal.
     """
-    from ..models.db_models import MealRating, Recommendation
+    from ..models.db_models import FoodItem, MealRating, Recommendation
     from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+    if await session.get(FoodItem, body.food_item_id) is None:
+        raise HTTPException(status_code=404, detail="Dish not found")
 
     # ── Ownership check on recommendation_id ─────────────────────────────
     if body.recommendation_id is not None:
@@ -423,9 +383,8 @@ async def get_weekly_report_endpoint(
     current_user: Patient = Depends(get_current_user),
     session: AsyncSession = Depends(get_db),
 ):
-    """Full 7-day report — daily breakdown + totals + averages vs TDEE target."""
-    tdee = float(current_user.tdee) if current_user.tdee else 2000.0
-    report = await get_weekly_report(session, current_user.id, tdee)
+    """Full 7-day report — daily breakdown + totals + averages vs the daily calorie target."""
+    report = await get_weekly_report(session, current_user.id, current_user.daily_calorie_target)
     return report
 
 

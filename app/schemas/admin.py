@@ -121,7 +121,9 @@ class FoodAdminView(BaseModel):
     is_verified: bool
     cal_per_serving: float
     created_at: datetime
-    model_config = {"from_attributes": True}
+    # What the admin must check before approving. contains=None: nobody has said.
+    ingredients: list[str] = []
+    contains: Optional[list[str]] = None
 
 
 class AdminPatientView(BaseModel):

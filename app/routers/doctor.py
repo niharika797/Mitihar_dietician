@@ -1,3 +1,4 @@
+import re
 import secrets
 import string
 from datetime import date, datetime, timedelta, timezone
@@ -5,11 +6,12 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update, func
+from sqlalchemy import case, literal, or_, select, update, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from ..core.clock import age_on, local_today
 from ..core.database import get_db
 from ..core.limiter import limiter
 from ..core.security import get_current_doctor
@@ -24,12 +26,12 @@ from ..models.db_models import (
     MealLog, ProgressLog, ClinicalNote, FoodItem, PatientVisit,
     DoctorMealOverride, PendingVisitApproval,
     PatientMealConfig, PatientDishPreferences,
-    WeeklyCombo, Ingredient, RecipeIngredient,
+    WeeklyCombo, RecipeIngredient,
     DataChangeRequest, DataChangeAuditLog,
 )
 from ..services.diet_plan_service import DietPlanService, PlanGenerationError, build_user_data
-from ..services.dish_safety import unsafe_for_plan
-from ..services.dish_service import normalize_dish_name, find_reusable_dish, get_assignable_dish
+from ..services.dish_safety import dish_conflicts, label_problem, suggest_allergens, unsafe_for_plan
+from ..services.dish_service import get_assignable_dish, normalize_dish_name, save_doctor_recipe
 from ..services.weekly_summary_service import compute_weekly_summary
 from ..services.notification_service import notify_weekly_plan_approved, notify_visit_flagged
 from ..schemas.doctor import (
@@ -37,9 +39,9 @@ from ..schemas.doctor import (
     PlanOverrideRequest, PatientRequestDetail, RejectRequest,
     GenerateCodesRequest, SubscriptionCodeDetail,
     PatientLogsResponse, PatientProgressResponse,
-    ClinicalNoteCreate, ClinicalNoteResponse, MealPlanNoteRequest,
-    FoodItemSummary, RecipeCreateRequest, RecipeAssignRequest, AddCustomDishRequest,
-    DishAction, PatchDishRequest,
+    ClinicalNoteCreate, ClinicalNoteResponse,
+    FoodItemSummary, RecipeCreateRequest, RecipeAssignRequest, DishCheckRequest,
+    DishAction,
     DoctorDashboardStats,
     PatientVisitResponse, RecordVisitResponse, RenewalApproveResponse,
     BulkRenewalResponse, PendingRenewalItem,
@@ -70,8 +72,7 @@ def _calculate_age(dob, default: int = 30) -> int:
     """Age in whole years from date_of_birth, or `default` if dob is None."""
     if dob is None:
         return default
-    today = date.today()
-    return today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+    return age_on(dob)
 
 
 def _bucket_age(dob) -> str:
@@ -96,47 +97,47 @@ def _bucket_bmi(bmi) -> str:
     return "obese"
 
 
-def _extract_food_id(meal: dict) -> Optional[int]:
+# ─── Dish safety for doctor edits ─────────────────────────────────────────
+
+async def _stop_unless_overridden(
+    session: AsyncSession, pat: Patient, dishes: list[dict], reason: Optional[str], doctor_id: int,
+) -> list[dict]:
+    """The dishes, or 409 listing every allergy, diet or condition conflict the doctor has not accepted.
+
+    With a reason the edit goes through, and the reason is kept on the dish next to the exact conflicts
+    it covers. A conflict that appears later (a new allergy) is not covered by it.
     """
-    Read food_item ID from a meal JSONB dict.
-    Returns None if the meal was custom (no food_id key or value is None).
-    """
-    raw = meal.get("food_id")
-    if raw is None:
-        return None
-    try:
-        return int(raw)
-    except (TypeError, ValueError):
-        return None
+    out, blocked = [], []
+    for d, conflicts in zip(dishes, await dish_conflicts(session, pat, dishes), strict=True):
+        if set(conflicts) - set((d.get("safety_override") or {}).get("conflicts") or ()):
+            blocked.append({"recipe_name": d["recipe_name"], "conflicts": conflicts})
+            d = {**d, "safety_override": {
+                "reason": (reason or "").strip(), "conflicts": conflicts, "doctor_id": doctor_id,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }}
+        out.append(d)
+    if blocked and not (reason or "").strip():
+        raise HTTPException(status_code=409, detail={
+            "error": "unsafe_dish", "message": "This conflicts with the patient's allergies, diet or conditions",
+            "dishes": blocked,
+        })
+    return out
 
 
-def _diff_meals(old_meals: list, new_meals: list) -> list[dict]:
-    """
-    Diff two meal arrays by (Date, Meal Type).
-    Returns list of dicts with keys: meal_type, old_food_id, new_food_id.
-    Only includes slots where the food_id actually changed.
-    """
-    old_map = {
-        (m.get("Date"), m.get("Meal Type")): _extract_food_id(m)
-        for m in old_meals
+def _plan_dish(fi: FoodItem) -> dict:
+    """A dish as the weekly plan stores it. A doctor's pick is one full serving, never rescaled."""
+    return {
+        "food_id": fi.id, "recipe_name": fi.recipe_name, "slot_type": fi.slot_type, "diet_type": fi.diet_type,
+        "calories": float(fi.cal_per_serving), "scaled_calories": float(fi.cal_per_serving), "factor": 1.0,
+        "protein": float(fi.protein_per_serving), "carbs": float(fi.carbs_per_serving),
+        "fat": float(fi.fat_per_serving), "fiber": float(fi.fiber_per_serving), "is_custom_override": False,
     }
-    new_map = {
-        (m.get("Date"), m.get("Meal Type")): (m, _extract_food_id(m))
-        for m in new_meals
-    }
-    diffs = []
-    for key, new_val in new_map.items():
-        new_meal_dict, new_fid = new_val
-        old_fid = old_map.get(key)
-        if old_fid != new_fid:  # something changed in this slot
-            diffs.append({
-                "meal_type": key[1],
-                "date": key[0],
-                "old_food_id": old_fid,
-                "new_food_id": new_fid,
-                "slot_type": new_meal_dict.get("slot_type"),
-            })
-    return diffs
+
+
+def _set_combo_dishes(combo: WeeklyCombo, dishes: list[dict]) -> None:
+    combo.dishes = dishes
+    combo.slot_composition = [d["slot_type"] for d in dishes]
+    combo.total_calories = round(sum(d.get("scaled_calories", d.get("calories", 0)) for d in dishes), 2)
 
 
 # ─── GET /api/v1/doctor/patients ──────────────────────────────────────────
@@ -263,37 +264,6 @@ async def override_patient_plan(
     if rec is None:
         raise HTTPException(status_code=404, detail="No active plan to update")
 
-    if body.meals is not None:
-        # ── Phase 8 Tier 0: record override events before applying change ──
-        old_meals = list(rec.meals or [])
-        diffs = _diff_meals(old_meals, body.meals)
-        if diffs:
-            # Fetch patient for context snapshot (ownership clause matches outer check)
-            pat_ctx_result = await session.execute(
-                select(Patient).where(Patient.id == patient_id, Patient.doctor_id == did)
-            )
-            pat = pat_ctx_result.scalars().first()
-            if pat:
-                age_bucket = _bucket_age(pat.date_of_birth)
-                bmi_bucket = _bucket_bmi(pat.bmi)
-                for diff in diffs:
-                    override = DoctorMealOverride(
-                        doctor_id=did,
-                        patient_id=patient_id,
-                        override_date=date.today(),
-                        slot_type=diff.get("slot_type"),
-                        meal_type=diff["meal_type"] or "Unknown",
-                        rejected_food_id=diff["old_food_id"],
-                        chosen_food_id=diff["new_food_id"],
-                        patient_health_condition=pat.health_condition,
-                        patient_medical_conditions=list(pat.medical_conditions or []),
-                        patient_region=pat.region,
-                        patient_diet_type=pat.diet_type,
-                        patient_age_bucket=age_bucket,
-                        patient_bmi_bucket=bmi_bucket,
-                    )
-                    session.add(override)
-        rec.meals = body.meals
     if body.doctor_notes is not None:
         rec.doctor_notes = body.doctor_notes
     rec.generated_by = "doctor"
@@ -566,7 +536,7 @@ async def get_patient_logs(
         raise HTTPException(status_code=404, detail="Patient not found")
 
     from datetime import timedelta
-    start = date.today() - timedelta(days=days - 1)
+    start = local_today() - timedelta(days=days - 1)
 
     result = await session.execute(
         select(MealLog)
@@ -603,7 +573,7 @@ async def get_patient_progress(
         raise HTTPException(status_code=404, detail="Patient not found")
 
     from datetime import timedelta
-    start = date.today() - timedelta(days=days - 1)
+    start = local_today() - timedelta(days=days - 1)
 
     result = await session.execute(
         select(ProgressLog)
@@ -713,496 +683,6 @@ async def get_clinical_notes(
 
 # ─── POST /api/v1/doctor/patients/{patient_id}/plan/notes ────────────────
 
-@router.post("/patients/{patient_id}/plan/notes")
-async def add_meal_plan_note(
-    patient_id: int,
-    body: MealPlanNoteRequest,
-    request: Request,
-    doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
-):
-    """
-    Add a doctor note to a specific meal in the patient's active plan.
-    Finds the matching meal by date + meal_type and injects a 'doctor_note' field.
-    Returns 404 if no active plan or if the specific meal is not found.
-    """
-    did = _doctor_id(request)
-
-    owner = await session.execute(
-        select(Patient.id).where(Patient.id == patient_id, Patient.doctor_id == did)
-    )
-    if owner.scalars().first() is None:
-        raise HTTPException(status_code=404, detail="Patient not found")
-
-    rec_result = await session.execute(
-        select(Recommendation)
-        .where(Recommendation.patient_id == patient_id, Recommendation.is_active == True)
-        .order_by(Recommendation.created_at.desc())
-    )
-    rec = rec_result.scalars().first()
-    if rec is None:
-        raise HTTPException(status_code=404, detail="No active plan found")
-
-    meals = list(rec.meals or [])
-    found = False
-    updated_meals = []
-    for meal in meals:
-        meal = dict(meal)  # copy — JSONB dicts are immutable
-        if meal.get("Date") == str(body.meal_date) and meal.get("Meal Type") == body.meal_type:
-            meal["doctor_note"] = body.note
-            found = True
-        updated_meals.append(meal)
-
-    if not found:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Meal '{body.meal_type}' on '{body.meal_date}' not found in plan",
-        )
-
-    from sqlalchemy import update as sa_update
-    await session.execute(
-        sa_update(Recommendation)
-        .where(Recommendation.id == rec.id)
-        .values(meals=updated_meals)
-    )
-    await session.flush()
-    return {"message": "Note added to meal", "meal_date": body.meal_date, "meal_type": body.meal_type}
-
-
-# ─── POST /api/v1/doctor/patients/{patient_id}/plan/meals/{date}/{meal_type}/add ──
-
-@router.post("/patients/{patient_id}/plan/meals/{meal_date}/{meal_type}/add")
-async def add_custom_dish_to_plan(
-    patient_id: int,
-    meal_date: str,
-    meal_type: str,
-    body: AddCustomDishRequest,
-    request: Request,
-    doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
-):
-    """
-    Add a custom dish directly to a patient's meal JSONB without creating a food_items record.
-
-    Default path (add_to_library=False):
-        Writes only to recommendations.meals JSONB. No food_items row created.
-
-    Library path (add_to_library=True):
-        Creates a food_items row (submitted_for_review=True, is_verified=False)
-        then writes to JSONB with food_id set to the new row.
-        Requires serving_weight_g.
-    """
-    did = _doctor_id(request)
-
-    # Ownership check
-    owner = await session.execute(
-        select(Patient.id).where(Patient.id == patient_id, Patient.doctor_id == did)
-    )
-    if owner.scalars().first() is None:
-        raise HTTPException(status_code=404, detail="Patient not found")
-
-    # Fetch active recommendation
-    rec_result = await session.execute(
-        select(Recommendation)
-        .where(Recommendation.patient_id == patient_id, Recommendation.is_active == True)
-        .order_by(Recommendation.created_at.desc())
-    )
-    rec = rec_result.scalars().first()
-    if rec is None:
-        raise HTTPException(status_code=404, detail="No active plan found")
-
-    # v2 path: write to WeeklyCombo instead of JSONB
-    if rec.generation_version == 2:
-        from datetime import date as _date_type
-        try:
-            slot_date = _date_type.fromisoformat(meal_date)
-        except ValueError:
-            raise HTTPException(status_code=422, detail=f"Invalid meal_date format: {meal_date}")
-        combo_result_v2 = await session.execute(
-            select(WeeklyCombo).where(
-                WeeklyCombo.recommendation_id == rec.id,
-                WeeklyCombo.slot_date == slot_date,
-                WeeklyCombo.meal_type == meal_type,
-                WeeklyCombo.combo_index == body.combo_index,
-            )
-        )
-        combo_v2 = combo_result_v2.scalars().first()
-        if combo_v2 is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"No combo found for {meal_date} {meal_type} combo_index={body.combo_index}",
-            )
-        v2_dish: dict = {
-            "food_id": None,
-            "recipe_name": body.recipe_name,
-            "slot_type": body.slot_type,
-            "calories": body.calories,
-            "scaled_calories": body.calories,
-            "factor": 1.0,
-            "protein": body.protein,
-            "carbs": body.carbs,
-            "fat": body.fat,
-            "fiber": body.fiber,
-            "is_custom_override": True,
-        }
-        if body.add_to_library:
-            if not body.serving_weight_g:
-                raise HTTPException(
-                    status_code=422,
-                    detail="serving_weight_g is required when add_to_library=True",
-                )
-            new_food_v2 = FoodItem(
-                recipe_name=body.recipe_name,
-                name_normalized=normalize_dish_name(body.recipe_name),
-                slot_type=body.slot_type,
-                cal_per_serving=body.calories,
-                protein_per_serving=body.protein,
-                carbs_per_serving=body.carbs,
-                fat_per_serving=body.fat,
-                fiber_per_serving=body.fiber,
-                serving_weight_g=body.serving_weight_g,
-                diet_type=body.diet_type,
-                meal_time_tags=[meal_type],
-                ingredients=[],
-                region_tags=[],
-                doctor_id=did,
-                source="doctor",
-                is_verified=False,
-                submitted_for_review=True,
-            )
-            session.add(new_food_v2)
-            await session.flush()
-            v2_dish["food_id"] = new_food_v2.id
-            v2_dish["is_custom_override"] = False
-        v2_dishes = list(combo_v2.dishes or [])
-        v2_dishes.append(v2_dish)
-        combo_v2.dishes = v2_dishes
-        combo_v2.total_calories = round(
-            sum(d.get("scaled_calories", d.get("calories", 0)) for d in v2_dishes), 2
-        )
-        await session.flush()
-        return {"message": "Dish added", "meal_type": meal_type, "dish": v2_dish}
-
-    meals = [dict(m) for m in (rec.meals or [])]
-
-    # Find the target meal slot
-    slot_idx = next(
-        (i for i, m in enumerate(meals)
-         if str(m.get("Date")) == meal_date and m.get("Meal Type") == meal_type),
-        None,
-    )
-    if slot_idx is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No meal slot found for {meal_date} {meal_type}",
-        )
-
-    # Build dish dict — default path: no food_id
-    # Session 22E (decision b): doctor-entered macros are the intended portion —
-    # factor 1.0, scaled_calories = calories.
-    dish: dict = {
-        "food_id": None,
-        "recipe_name": body.recipe_name,
-        "slot_type": body.slot_type,
-        "calories": body.calories,
-        "scaled_calories": body.calories,
-        "factor": 1.0,
-        "protein": body.protein,
-        "carbs": body.carbs,
-        "fat": body.fat,
-        "fiber": body.fiber,
-        "is_custom_override": True,
-    }
-
-    # Library path: create food_items record
-    if body.add_to_library:
-        if not body.serving_weight_g:
-            raise HTTPException(
-                status_code=422,
-                detail="serving_weight_g is required when add_to_library=True",
-            )
-        new_food = FoodItem(
-            recipe_name=body.recipe_name,
-            name_normalized=normalize_dish_name(body.recipe_name),
-            slot_type=body.slot_type,
-            cal_per_serving=body.calories,
-            protein_per_serving=body.protein,
-            carbs_per_serving=body.carbs,
-            fat_per_serving=body.fat,
-            fiber_per_serving=body.fiber,
-            serving_weight_g=body.serving_weight_g,
-            diet_type=body.diet_type,
-            meal_time_tags=[meal_type],
-            ingredients=[],
-            region_tags=[],
-            doctor_id=did,
-            source="doctor",
-            is_verified=False,
-            submitted_for_review=True,
-        )
-        session.add(new_food)
-        await session.flush()  # get new_food.id
-        dish["food_id"] = new_food.id
-        dish["is_custom_override"] = False
-
-    # Append dish to slot's dishes[] and recalculate totals
-    slot = dict(meals[slot_idx])
-    dishes = list(slot.get("dishes") or [])
-    dishes.append(dish)
-    slot["dishes"] = dishes
-
-    # Session 22E (Bug 2): totals on the scaled basis; legacy dishes without the
-    # new fields fall back to unscaled values (factor 1.0). "Target Calories"
-    # is the generation-time budget and is never touched by doctor edits.
-    slot["Total Calories"] = sum(d.get("scaled_calories", d.get("calories", 0)) for d in dishes)
-    slot["Total Protein"]  = sum(d.get("protein",  0) * d.get("factor", 1.0) for d in dishes)
-    slot["Total Carbs"]    = sum(d.get("carbs",    0) * d.get("factor", 1.0) for d in dishes)
-    slot["Total Fat"]      = sum(d.get("fat",      0) * d.get("factor", 1.0) for d in dishes)
-    slot["Total Fiber"]    = sum(d.get("fiber",    0) * d.get("factor", 1.0) for d in dishes)
-    slot["Menu Names"]     = " + ".join(d.get("recipe_name", "") for d in dishes)
-
-    meals[slot_idx] = slot
-
-    from sqlalchemy import update as sa_update
-    await session.execute(
-        sa_update(Recommendation)
-        .where(Recommendation.id == rec.id)
-        .values(meals=meals)
-    )
-    await session.flush()
-    return {"message": "Dish added", "meal_type": meal_type, "dish": dish}
-
-
-# ─── PATCH /api/v1/doctor/patients/{patient_id}/plan/meals/{date}/{meal_type}/dishes/{dish_index} ──
-
-@router.patch("/patients/{patient_id}/plan/meals/{meal_date}/{meal_type}/dishes/{dish_index}")
-async def patch_dish(
-    patient_id: int,
-    meal_date: str,
-    meal_type: str,
-    dish_index: int,
-    body: PatchDishRequest,
-    request: Request,
-    doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
-):
-    """
-    Swap, remove, or add an individual dish within a meal slot's dishes[] array.
-
-    swap:   replace dishes[dish_index] with a different dish
-    remove: splice dishes[dish_index] out of the array
-    add:    append a new dish (dish_index ignored)
-
-    In all cases:
-      - Slot totals (Total Calories/Protein/Carbs/Fat/Fiber) are recalculated
-      - Menu Names is rebuilt from remaining dishes
-      - recommendation_id is backfilled onto the slot if null
-      - A DoctorMealOverride row is recorded with patient_id, date, meal_type, food_ids
-    """
-    from datetime import date as _date
-    did = _doctor_id(request)
-
-    # Ownership check
-    pat_result = await session.execute(
-        select(Patient).where(Patient.id == patient_id, Patient.doctor_id == did)
-    )
-    pat = pat_result.scalars().first()
-    if pat is None:
-        raise HTTPException(status_code=404, detail="Patient not found")
-
-    # Fetch active recommendation
-    rec_result = await session.execute(
-        select(Recommendation)
-        .where(Recommendation.patient_id == patient_id, Recommendation.is_active == True)
-        .order_by(Recommendation.created_at.desc())
-    )
-    rec = rec_result.scalars().first()
-    if rec is None:
-        raise HTTPException(status_code=404, detail="No active plan found")
-
-    meals = [dict(m) for m in (rec.meals or [])]
-
-    # Find target meal slot
-    slot_idx = next(
-        (i for i, m in enumerate(meals)
-         if str(m.get("Date")) == meal_date and m.get("Meal Type") == meal_type),
-        None,
-    )
-    if slot_idx is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"No meal slot found for {meal_date} {meal_type}",
-        )
-
-    slot = dict(meals[slot_idx])
-    dishes = list(slot.get("dishes") or [])
-
-    # Validate dish_index for swap/remove
-    if body.action in (DishAction.swap, DishAction.remove):
-        if dish_index < 0 or dish_index >= len(dishes):
-            raise HTTPException(
-                status_code=422,
-                detail=f"dish_index {dish_index} out of range (0–{len(dishes) - 1})",
-            )
-
-    # ── Build new dish dict (for swap/add) ────────────────────────────────
-    new_food_id: Optional[int] = None
-    new_dish: Optional[dict] = None
-
-    if body.action != DishAction.remove:
-        effective_slot_type = body.slot_type or "main_dish"
-
-        if body.replacement_food_id is not None:
-            # Use existing food_items record. Must match the pool the generator
-            # serves from -- a bare id lookup would let a soft-deleted (merged-away)
-            # or unreviewed dish be swapped straight into the patient's plan.
-            fi = await get_assignable_dish(
-                session, food_id=body.replacement_food_id, doctor_id=did
-            )
-            if fi is None:
-                raise HTTPException(status_code=404, detail="replacement_food_id not found")
-            # Session 22E (decision b): doctor-swapped dishes are not rescaled.
-            new_dish = {
-                "food_id":    fi.id,
-                "recipe_name": fi.recipe_name,
-                "slot_type":  fi.slot_type,
-                "calories":   float(fi.cal_per_serving),
-                "scaled_calories": float(fi.cal_per_serving),
-                "factor":     1.0,
-                "protein":    float(fi.protein_per_serving),
-                "carbs":      float(fi.carbs_per_serving),
-                "fat":        float(fi.fat_per_serving),
-                "fiber":      float(fi.fiber_per_serving),
-                "is_custom_override": False,
-            }
-            new_food_id = fi.id  # type: ignore[assignment]
-            # FoodItem's legacy Column() style (DO NOT MODIFY, see CLAUDE.md)
-            # types .id as Column[int]; the instance attribute is a plain int.
-
-        elif body.custom_dish is not None:
-            cd = body.custom_dish
-            # Library path: create food_items record if flagged
-            if body.flag_for_database:
-                new_food = FoodItem(
-                    recipe_name=cd.recipe_name,
-                    name_normalized=normalize_dish_name(cd.recipe_name),
-                    slot_type=effective_slot_type,
-                    cal_per_serving=cd.calories,
-                    protein_per_serving=cd.protein,
-                    carbs_per_serving=cd.carbs,
-                    fat_per_serving=cd.fat,
-                    fiber_per_serving=cd.fiber,
-                    serving_weight_g=None,
-                    diet_type="Vegetarian",
-                    meal_time_tags=[meal_type],
-                    ingredients=[],
-                    region_tags=[],
-                    doctor_id=did,
-                    source="doctor",
-                    is_verified=False,
-                    submitted_for_review=True,
-                )
-                session.add(new_food)
-                await session.flush()
-                new_food_id = new_food.id  # type: ignore[assignment]
-                is_custom = False
-            else:
-                new_food_id = None
-                is_custom = True
-
-            new_dish = {
-                "food_id":    new_food_id,
-                "recipe_name": cd.recipe_name,
-                "slot_type":  effective_slot_type,
-                "calories":   cd.calories,
-                "scaled_calories": cd.calories,
-                "factor":     1.0,
-                "protein":    cd.protein,
-                "carbs":      cd.carbs,
-                "fat":        cd.fat,
-                "fiber":      cd.fiber,
-                "is_custom_override": is_custom,
-            }
-        else:
-            raise HTTPException(
-                status_code=422,
-                detail="Either replacement_food_id or custom_dish must be provided for swap/add",
-            )
-
-    # ── Apply action to dishes[] ──────────────────────────────────────────
-    old_food_id: Optional[int] = None
-
-    if body.action == DishAction.swap:
-        old_dish = dishes[dish_index]
-        old_food_id = old_dish.get("food_id")
-        dishes[dish_index] = new_dish
-
-    elif body.action == DishAction.remove:
-        old_dish = dishes[dish_index]
-        old_food_id = old_dish.get("food_id")
-        dishes.pop(dish_index)
-
-    else:  # add
-        dishes.append(new_dish)
-
-    # ── Recalculate slot totals + rebuild Menu Names ──────────────────────
-    # Session 22E (Bug 2): scaled basis with legacy fallback; Target Calories untouched.
-    slot["dishes"]          = dishes
-    slot["Total Calories"]  = sum(d.get("scaled_calories", d.get("calories", 0)) for d in dishes)
-    slot["Total Protein"]   = sum(d.get("protein",  0) * d.get("factor", 1.0) for d in dishes)
-    slot["Total Carbs"]     = sum(d.get("carbs",    0) * d.get("factor", 1.0) for d in dishes)
-    slot["Total Fat"]       = sum(d.get("fat",      0) * d.get("factor", 1.0) for d in dishes)
-    slot["Total Fiber"]     = sum(d.get("fiber",    0) * d.get("factor", 1.0) for d in dishes)
-    slot["Menu Names"]      = " + ".join(d.get("recipe_name", "") for d in dishes)
-
-    # ── Backfill recommendation_id onto slot if missing ───────────────────
-    if not slot.get("recommendation_id"):
-        slot["recommendation_id"] = rec.id
-
-    meals[slot_idx] = slot
-
-    # ── Write updated meals in single transaction ─────────────────────────
-    from sqlalchemy import update as sa_update
-    await session.execute(
-        sa_update(Recommendation)
-        .where(Recommendation.id == rec.id)
-        .values(meals=meals)
-    )
-
-    # ── Record DoctorMealOverride ─────────────────────────────────────────
-    try:
-        override_date_obj = _date.fromisoformat(meal_date)
-    except ValueError:
-        override_date_obj = _date.today()
-
-    override = DoctorMealOverride(
-        doctor_id=did,
-        patient_id=patient_id,
-        override_date=override_date_obj,
-        slot_type=slot.get("slot_type") or (new_dish.get("slot_type") if new_dish else None),
-        meal_type=meal_type,
-        rejected_food_id=old_food_id,
-        chosen_food_id=new_food_id,
-        patient_health_condition=pat.health_condition,
-        patient_medical_conditions=list(pat.medical_conditions or []),
-        patient_region=pat.region,
-        patient_diet_type=pat.diet_type,
-        patient_age_bucket=_bucket_age(pat.date_of_birth),
-        patient_bmi_bucket=_bucket_bmi(pat.bmi),
-    )
-    session.add(override)
-    await session.flush()
-
-    _past = {"swap": "swapped", "remove": "removed", "add": "added"}
-    return {
-        "message":    f"Dish {_past[body.action.value]}",
-        "meal_type":  meal_type,
-        "dish_count": len(dishes),
-        "total_calories": slot["Total Calories"],
-        "override_id": override.id,
-    }
-
-
 # ─── R-3: Weekly plan (v2 multi-combo) doctor API ──────────────────────────
 # rebuild_spec.md §3/§4 — generation_version=2 plans store 84 WeeklyCombo rows
 # (7 days x 3 meal_types x 4 combo_index) instead of the v1 Recommendation.meals
@@ -1294,6 +774,15 @@ async def approve_weekly_plan(
 
     if rec.approval_status == "approved":
         return {"status": "already_approved"}
+
+    # Allergies may have changed since the plan was made, so every dish is checked again.
+    combos = (await session.execute(
+        select(WeeklyCombo).where(WeeklyCombo.recommendation_id == rec.id).order_by(WeeklyCombo.id)
+    )).scalars().all()
+    checked = iter(await _stop_unless_overridden(
+        session, pat, [d for c in combos for d in (c.dishes or [])], body.override_reason, did))
+    for c in combos:
+        c.dishes = [next(checked) for _ in (c.dishes or [])]
 
     rec.approval_status = "approved"
     await session.flush()
@@ -1395,9 +884,7 @@ async def swap_weekly_combo(
             detail={"error": "pool_exhausted", "message": "No distinct dishes available for swap"},
         )
 
-    combo.dishes = new_dishes
-    combo.slot_composition = [d["slot_type"] for d in new_dishes]
-    combo.total_calories = round(sum(d["scaled_calories"] for d in new_dishes), 2)
+    _set_combo_dishes(combo, new_dishes)
     await session.flush()
 
     override = DoctorMealOverride(
@@ -1507,19 +994,7 @@ async def patch_weekly_combo_dish(
         fi = await get_assignable_dish(session, food_id=body.food_item_id, doctor_id=did)
         if fi is None:
             raise HTTPException(status_code=404, detail="food_item_id not found")
-        new_dish = {
-            "food_id": fi.id,
-            "recipe_name": fi.recipe_name,
-            "slot_type": fi.slot_type,
-            "calories": float(fi.cal_per_serving),
-            "scaled_calories": float(fi.cal_per_serving),
-            "factor": 1.0,
-            "protein": float(fi.protein_per_serving),
-            "carbs": float(fi.carbs_per_serving),
-            "fat": float(fi.fat_per_serving),
-            "fiber": float(fi.fiber_per_serving),
-            "is_custom_override": False,
-        }
+        [new_dish] = await _stop_unless_overridden(session, pat, [_plan_dish(fi)], body.override_reason, did)
         if body.action == DishAction.swap:
             if dish_index < 0 or dish_index >= len(dishes):
                 raise HTTPException(status_code=422, detail=f"dish_index {dish_index} out of range")
@@ -1532,11 +1007,7 @@ async def patch_weekly_combo_dish(
             chosen_food_id = fi.id
             dishes.append(new_dish)
 
-    combo.dishes = dishes
-    combo.slot_composition = [d["slot_type"] for d in dishes]
-    combo.total_calories = round(
-        sum(d.get("scaled_calories", d.get("calories", 0)) for d in dishes), 2
-    )
+    _set_combo_dishes(combo, dishes)
     await session.flush()
 
     conditions = list(pat.medical_conditions or [])
@@ -1686,83 +1157,46 @@ async def add_recipe(
     session: AsyncSession = Depends(get_db),
 ):
     """
-    Doctor adds a recipe to their personal library.
+    Save a recipe to this doctor's library, ready to use for any of their patients.
 
-    By default (submit_to_global=False): saved with source='doctor', is_verified=False,
-    doctor_id=doctor.id — visible only in this doctor's library. Doctor can reuse it for
-    any of their patients without repeating data entry.
-
-    When submit_to_global=True: same item is also flagged for admin review. Once admin
-    approves (PATCH /admin/food/{id}/approve), is_verified becomes True and the recipe
-    joins the global dataset available to all doctors and the AI meal generator.
+    submit_to_global=True also asks an admin to approve it for all doctors and the plan generator.
+    Same name, slot and diet as a shared dish or one of their own: that dish is returned instead.
     """
-    # Dedup on the canonical key (name+slot+diet): reuse the shared verified canonical, or
-    # this doctor's own live row, instead of creating a duplicate. deleted_at-aware, so a
-    # merged-away row never short-circuits a fresh insert.
-    existing = await find_reusable_dish(
-        session, name=body.recipe_name, slot_type=body.slot_type,
-        diet_type=body.diet_type, doctor_id=doctor.id,
-    )
-    if existing:
-        return existing
+    names = [body.recipe_name, *(i.name for i in body.ingredients)]
+    declared = {"Vegetarian": {"eggs", "fish"}, "Eggetarian": {"fish"}}.get(body.diet_type, set()) & set(body.contains)
+    if problem := label_problem(body.diet_type, names) or (declared and f"contains {', '.join(sorted(declared))}"):
+        raise HTTPException(status_code=422, detail=f"Not {body.diet_type}: {problem}")
+    return await save_doctor_recipe(session, body, doctor.id)
 
-    food = FoodItem(
-        recipe_name=body.recipe_name,
-        name_normalized=normalize_dish_name(body.recipe_name),
-        slot_type=body.slot_type,
-        cal_per_serving=body.cal_per_serving,
-        protein_per_serving=body.protein_per_serving,
-        carbs_per_serving=body.carbs_per_serving,
-        fat_per_serving=body.fat_per_serving,
-        fiber_per_serving=body.fiber_per_serving,
-        serving_weight_g=body.serving_weight_g,
-        sodium_per_serving=body.sodium_per_serving,
-        diet_type=body.diet_type,
-        meal_time_tags=body.meal_time_tags,
-        # DEPRECATED (Stage 2): legacy JSONB kept during migration; recipe_ingredients
-        # (dual-written below) is the authoritative ingredient source.
-        ingredients=[i.model_dump() for i in body.ingredients],  # IngredientItem → plain dict for JSONB
-        region_tags=body.region_tags,
-        doctor_id=doctor.id,
-        # source differentiates library-only vs pending global approval
-        source="doctor_global" if body.submit_to_global else "doctor",
-        is_verified=False,  # admin must approve before entering global pool
-    )
-    session.add(food)
-    await session.flush()
 
-    # Stage 2 dual-write: mirror ingredients into recipe_ingredients (authoritative).
-    # quantity is a free-text string; only numeric values become quantity_g (same
-    # grams assumption the JSONB backfill used) — non-numeric entries stay JSONB-only.
-    # Original "quantity unit" preserved in notes.
-    seen_names: set[str] = set()
-    for item in body.ingredients:
-        norm_name = " ".join(item.name.split()).lower()
-        if not norm_name or norm_name in seen_names:
-            continue
-        try:
-            grams = float(item.quantity)
-        except ValueError:
-            continue
-        if grams <= 0:
-            continue
-        seen_names.add(norm_name)
-        ing_id = (await session.execute(
-            select(Ingredient.id).where(Ingredient.name_normalized == norm_name).limit(1)
-        )).scalar()
-        if ing_id is None:
-            ing = Ingredient(name=item.name.strip(), name_normalized=norm_name, source="doctor")
-            session.add(ing)
-            await session.flush()
-            ing_id = ing.id
-        session.add(RecipeIngredient(
-            food_item_id=food.id,
-            ingredient_id=ing_id,
-            quantity_g=grams,
-            notes=f"{item.quantity} {item.unit}",
-        ))
-    await session.flush()
-    return food
+# ─── POST /api/v1/doctor/recipes/check ────────────────────────────────────
+
+@router.post("/recipes/check")
+async def check_recipe(
+    body: DishCheckRequest,
+    doctor: Doctor = Depends(get_current_doctor),
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Fills in the recipe form from the name: likely allergens, and similar dishes whose ingredients and
+    nutrition the doctor can copy instead of typing. Works without any AI key.
+    """
+    words = [w for w in re.findall(r"[a-z]{3,}", body.recipe_name.lower()) if w not in {"with", "and", "style", "the"}]
+    score = sum((case((FoodItem.name_normalized.contains(w), 1), else_=0) for w in words), literal(0))
+    dishes = (await session.execute(
+        select(FoodItem).options(selectinload(FoodItem.recipe_ingredients).selectinload(RecipeIngredient.ingredient))
+        .where(FoodItem.deleted_at.is_(None), or_(FoodItem.is_verified.is_(True), FoodItem.doctor_id == doctor.id),
+               FoodItem.recipe_ingredients.any(), score * 2 > len(words))
+        .order_by(score.desc(), func.length(FoodItem.recipe_name)).limit(5)
+    )).scalars().all() if words else []
+    return {
+        "contains": suggest_allergens(body.recipe_name, *body.ingredients),
+        "similar": [{
+            **FoodItemSummary.model_validate(d).model_dump(),
+            "contains": suggest_allergens(str(d.recipe_name), *(r.ingredient.name for r in d.recipe_ingredients)),
+            "ingredients": [{"name": r.ingredient.name, "amount_g": r.quantity_g} for r in d.recipe_ingredients],
+        } for d in dishes],
+    }
 
 
 # ─── POST /api/v1/doctor/recipes/{recipe_id}/assign ──────────────────────
@@ -1776,10 +1210,10 @@ async def assign_recipe(
     session: AsyncSession = Depends(get_db),
 ):
     """
-    Inject a specific food item into specified patients' active meal plans.
-    Adds the recipe as a new meal slot on the given date and meal_type.
-    Only works for patients belonging to this doctor.
-    Returns a summary of how many plans were updated.
+    Add a recipe to a meal of each patient's current week. It goes into every combination offered for
+    that meal, so the patient gets it whichever one they choose.
+
+    A patient it is unsafe for is skipped and listed in `unsafe`, unless override_reason is given.
     """
     did = _doctor_id(request)
 
@@ -1790,66 +1224,33 @@ async def assign_recipe(
     if food is None:
         raise HTTPException(status_code=404, detail="Recipe not found or not accessible")
 
-    # Build the meal object to inject
-    # Session 22E (W6): write a 1-dish dishes[] so this path produces the same
-    # slot shape as the generator and PATCH endpoints (was dishes[]-less legacy).
-    new_meal = {
-        "Date": str(body.meal_date),  # date → str for JSONB compatibility
-        "Meal Type": body.meal_type,
-        "Menu Names": food.recipe_name,
-        "Diet Type": food.diet_type,
-        "Total Calories": float(food.cal_per_serving),
-        "Total Protein": float(food.protein_per_serving),
-        "Total Carbs": float(food.carbs_per_serving),
-        "Total Fat": float(food.fat_per_serving),
-        "Total Fiber": float(food.fiber_per_serving),
-        "doctor_note": body.note or "",
-        "food_id": recipe_id,
-        "dishes": [{
-            "food_id":    food.id,
-            "recipe_name": food.recipe_name,
-            "slot_type":  food.slot_type,
-            "diet_type":  food.diet_type,
-            "calories":   float(food.cal_per_serving),
-            "scaled_calories": float(food.cal_per_serving),
-            "factor":     1.0,
-            "protein":    float(food.protein_per_serving),
-            "carbs":      float(food.carbs_per_serving),
-            "fat":        float(food.fat_per_serving),
-            "fiber":      float(food.fiber_per_serving),
-            "is_custom_override": False,
-        }],
-    }
-
     updated_count = 0
-    failed_ids = []
-
-    for pid in body.patient_ids:
-        # Ownership check per patient
-        owner = await session.execute(
-            select(Patient.id).where(Patient.id == pid, Patient.doctor_id == did)
-        )
-        if owner.scalars().first() is None:
+    failed_ids, unsafe = [], []
+    for pid in dict.fromkeys(body.patient_ids):
+        pat = (await session.execute(
+            select(Patient).where(Patient.id == pid, Patient.doctor_id == did)
+        )).scalars().first()
+        combos = [] if pat is None else (await session.execute(
+            select(WeeklyCombo).where(
+                WeeklyCombo.recommendation_id == select(Recommendation.id).where(
+                    Recommendation.patient_id == pid, Recommendation.is_active.is_(True),
+                ).order_by(Recommendation.created_at.desc()).limit(1).scalar_subquery(),
+                WeeklyCombo.slot_date == body.meal_date, WeeklyCombo.meal_type == body.meal_type,
+            )
+        )).scalars().all()
+        if pat is None or not combos:   # not this doctor's patient, or no meal planned on that day
             failed_ids.append(pid)
             continue
-
-        rec_result = await session.execute(
-            select(Recommendation)
-            .where(Recommendation.patient_id == pid, Recommendation.is_active == True)
-            .order_by(Recommendation.created_at.desc())
-        )
-        rec = rec_result.scalars().first()
-        if rec is None:
-            failed_ids.append(pid)
+        try:
+            [dish] = await _stop_unless_overridden(session, pat, [_plan_dish(food)], body.override_reason, did)
+        except HTTPException as exc:
+            unsafe.append({"patient_id": pid, "name": pat.name, "conflicts": exc.detail["dishes"][0]["conflicts"]})  # type: ignore[index]
             continue
-
-        updated_meals = list(rec.meals or []) + [new_meal]
-        from sqlalchemy import update as sa_update
-        await session.execute(
-            sa_update(Recommendation)
-            .where(Recommendation.id == rec.id)
-            .values(meals=updated_meals)
-        )
+        if body.note:
+            dish["doctor_note"] = body.note
+        for combo in combos:
+            if food.id not in {d.get("food_id") for d in combo.dishes or []}:
+                _set_combo_dishes(combo, [*(combo.dishes or []), dish])
         updated_count += 1
 
     await session.flush()
@@ -1857,6 +1258,7 @@ async def assign_recipe(
         "message": f"Recipe assigned to {updated_count} patient(s)",
         "updated_count": updated_count,
         "failed_patient_ids": failed_ids,
+        "unsafe": unsafe,
     }
 
 
@@ -2130,7 +1532,7 @@ async def get_dashboard(
     """
     from datetime import timedelta
     did = _doctor_id(request)
-    today = date.today()
+    today = local_today()
     seven_days_ago = today - timedelta(days=7)
     seven_days_ahead = today + timedelta(days=7)
 

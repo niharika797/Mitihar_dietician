@@ -10,9 +10,11 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import select, func as sa_func
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models.db_models import MealLog, ProgressLog, Patient, PatientMealChoice
+from ..core.clock import local_today
+from ..models.db_models import FoodItem, MealLog, ProgressLog, Patient, PatientMealChoice, PatientMealChoiceDish
 
 
 # ---------------------------------------------------------------------------
@@ -58,7 +60,7 @@ async def log_meal(
 
     entry = MealLog(
         patient_id=patient_id,
-        logged_date=date.today(),
+        logged_date=local_today(),
         meal_type=data.get("meal_type", "Breakfast"),
         calories_consumed=data.get("calories", 0),
         protein_g=data.get("protein", 0),
@@ -71,21 +73,7 @@ async def log_meal(
     session.add(entry)
     await session.flush()
 
-    # ── Update today's total_calories_consumed on ProgressLog ────────────
-    # Sum all meal logs for today and write back to the progress row.
-    # This powers the calorie adjustment calculation and future RL signals.
-    today = date.today()
-    total_cal_result = await session.execute(
-        select(sa_func.sum(MealLog.calories_consumed)).where(
-            MealLog.patient_id == patient_id,
-            MealLog.logged_date == today,
-        )
-    )
-    total_calories_today = float(total_cal_result.scalar() or 0)
-    progress_row = await _get_or_create_progress(session, patient_id, today)
-    progress_row.total_calories_consumed = Decimal(str(total_calories_today))
-    await session.flush()
-
+    await _store_daily_total(session, patient_id, entry.logged_date)
     return entry
 
 
@@ -99,12 +87,11 @@ async def calculate_adherence(
 
     Logic:
       - For each day in the last N days, count distinct meal_types in meal_logs
-        where recommendation_id IS NOT NULL (i.e., patient logged a recommended meal).
+        with a recommendation_id, plus the plan meals the patient chose.
       - Compare against the patient's meals_per_day setting.
       - Return day-by-day breakdown and overall weekly percentage.
     """
-    from sqlalchemy import func as sa_func
-    today = date.today()
+    today = local_today()
     start = today - timedelta(days=days - 1)
 
     # Get patient's meals_per_day target (only for active patients)
@@ -117,21 +104,7 @@ async def calculate_adherence(
     patient_row = patient_result.first()
     meals_per_day_target = patient_row.meals_per_day if patient_row else 3
 
-    # Count logged recommended meals per day
-    result = await session.execute(
-        select(
-            MealLog.logged_date,
-            sa_func.count(sa_func.distinct(MealLog.meal_type)).label("logged_slots"),
-        )
-        .where(
-            MealLog.patient_id == patient_id,
-            MealLog.logged_date >= start,
-            MealLog.recommendation_id.isnot(None),  # only recommended meals count
-        )
-        .group_by(MealLog.logged_date)
-        .order_by(MealLog.logged_date)
-    )
-    logged_by_day = {str(r.logged_date): int(r.logged_slots) for r in result.all()}
+    followed = await _plan_slots_by_day(session, patient_id, start, today)
 
     daily = []
     total_logged = 0
@@ -140,8 +113,8 @@ async def calculate_adherence(
     for i in range(days):
         day = start + timedelta(days=i)
         day_str = str(day)
-        logged = logged_by_day.get(day_str, 0)
-        possible = meals_per_day_target
+        logged = min(len(followed.get(day, ())), meals_per_day_target or 3)
+        possible = meals_per_day_target or 3
         pct = round((logged / possible) * 100, 1) if possible > 0 else 0.0
         total_logged += logged
         total_possible += possible
@@ -169,34 +142,42 @@ async def _get_or_create_progress(
     session: AsyncSession, patient_id: int, log_date: date
 ) -> ProgressLog:
     """Return existing ProgressLog for today, or create one."""
-    result = await session.execute(
-        select(ProgressLog).where(
-            ProgressLog.patient_id == patient_id,
-            ProgressLog.log_date == log_date,
-        )
+    # Insert-or-ignore, then lock: two first logs of the day at once must neither fail nor lose a count.
+    await session.execute(
+        pg_insert(ProgressLog).values(patient_id=patient_id, log_date=log_date)
+        .on_conflict_do_nothing(constraint="uq_progress_patient_date")
     )
-    row = result.scalars().first()
-    if row is None:
-        row = ProgressLog(patient_id=patient_id, log_date=log_date)
-        session.add(row)
-        await session.flush()
-    return row
+    return (await session.execute(
+        select(ProgressLog).where(ProgressLog.patient_id == patient_id, ProgressLog.log_date == log_date)
+        .with_for_update().execution_options(populate_existing=True)
+    )).scalars().one()
+
+
+async def _store_daily_total(session: AsyncSession, patient_id: int, day: date) -> None:
+    """Keep ProgressLog.total_calories_consumed equal to that day's meal logs."""
+    total = await session.scalar(
+        select(sa_func.coalesce(sa_func.sum(MealLog.calories_consumed), 0))
+        .where(MealLog.patient_id == patient_id, MealLog.logged_date == day)
+    )
+    row = await _get_or_create_progress(session, patient_id, day)
+    row.total_calories_consumed = total
+    await session.flush()
 
 
 async def log_water(session: AsyncSession, patient_id: int, glasses: int) -> None:
-    row = await _get_or_create_progress(session, patient_id, date.today())
+    row = await _get_or_create_progress(session, patient_id, local_today())
     row.water_glasses = (row.water_glasses or 0) + glasses
     await session.flush()
 
 
 async def log_steps(session: AsyncSession, patient_id: int, steps: int) -> None:
-    row = await _get_or_create_progress(session, patient_id, date.today())
+    row = await _get_or_create_progress(session, patient_id, local_today())
     row.steps = (row.steps or 0) + steps
     await session.flush()
 
 
 async def log_weight(session: AsyncSession, patient_id: int, weight: float) -> None:
-    row = await _get_or_create_progress(session, patient_id, date.today())
+    row = await _get_or_create_progress(session, patient_id, local_today())
     row.weight_kg = Decimal(str(weight))
     await session.flush()
 
@@ -214,7 +195,7 @@ async def check_weight_update_allowed(session: AsyncSession, patient: Patient) -
             ProgressLog.patient_id == patient.id, ProgressLog.weight_kg.isnot(None)
         )
     ) or (patient.created_at.date() if patient.created_at else None)
-    today = date.today()
+    today = local_today()
     if last and last != today and (today - last).days < WEIGHT_UPDATE_GAP_DAYS:
         raise HTTPException(
             status_code=409,
@@ -224,7 +205,7 @@ async def check_weight_update_allowed(session: AsyncSession, patient: Patient) -
 
 
 async def log_activity(session: AsyncSession, patient_id: int, data: dict) -> None:
-    row = await _get_or_create_progress(session, patient_id, date.today())
+    row = await _get_or_create_progress(session, patient_id, local_today())
     row.steps = (row.steps or 0) + data.get("steps", 0)
     row.calories_burned = Decimal(str(data.get("calories_burned", 0)))
     await session.flush()
@@ -234,38 +215,61 @@ async def log_activity(session: AsyncSession, patient_id: int, data: dict) -> No
 # Read helpers
 # ---------------------------------------------------------------------------
 
+async def nutrition_by_day(
+    session: AsyncSession, patient_id: int, start: date, end: date
+) -> Dict[date, Dict[str, float]]:
+    """{day: {calories, protein, carbs, fat, fiber}} from logged meals plus the plan meals the patient
+    chose, at the size they chose. Days with neither are missing."""
+    days: Dict[date, Dict[str, float]] = {}
+
+    def add(day: date, *values) -> None:
+        total = days.setdefault(day, dict.fromkeys(("calories", "protein", "carbs", "fat", "fiber"), 0.0))
+        for key, value in zip(total, values, strict=True):
+            total[key] += float(value or 0)
+
+    for row in await session.execute(
+        select(MealLog.logged_date, MealLog.calories_consumed, MealLog.protein_g, MealLog.carbs_g,
+               MealLog.fat_g, MealLog.fiber_g)
+        .where(MealLog.patient_id == patient_id, MealLog.logged_date.between(start, end))
+    ):
+        add(*row)
+
+    dish = PatientMealChoiceDish
+    for day, calories, standard, *macros in await session.execute(
+        select(PatientMealChoice.date,
+               sa_func.coalesce(PatientMealChoice.actual_calories, PatientMealChoice.calories),
+               sa_func.sum(dish.calories),
+               sa_func.sum(FoodItem.protein_per_serving), sa_func.sum(FoodItem.carbs_per_serving),
+               sa_func.sum(FoodItem.fat_per_serving), sa_func.sum(FoodItem.fiber_per_serving))
+        .outerjoin(dish, dish.choice_id == PatientMealChoice.id)
+        .outerjoin(FoodItem, FoodItem.id == dish.food_item_id)
+        .where(PatientMealChoice.patient_id == patient_id, PatientMealChoice.date.between(start, end))
+        .group_by(PatientMealChoice.id)
+    ):
+        size = float(calories or 0) / float(standard) if standard else 1.0
+        add(day, calories, *(float(m or 0) * size for m in macros))
+    return days
+
+
+async def _plan_slots_by_day(session: AsyncSession, patient_id: int, start: date, end: date) -> Dict[date, set]:
+    """{day: {meal types}} where the patient followed the plan: chose one of its meals or logged one."""
+    slots: Dict[date, set] = {}
+    for table, day in ((PatientMealChoice, PatientMealChoice.date), (MealLog, MealLog.logged_date)):
+        stmt = select(day, table.meal_type).where(table.patient_id == patient_id, day.between(start, end))
+        if table is MealLog:
+            stmt = stmt.where(MealLog.recommendation_id.is_not(None))
+        for d, meal_type in await session.execute(stmt.distinct()):
+            slots.setdefault(d, set()).add(meal_type)
+    return slots
+
+
 async def get_today_summary(
     session: AsyncSession, patient_id: int
 ) -> Dict[str, Any]:
     """Return calorie / water / steps totals for today."""
-    today = date.today()
+    today = local_today()
 
-    # Sum calories + macros from meal_logs
-    cal_q = await session.execute(
-        select(
-            sa_func.coalesce(sa_func.sum(MealLog.calories_consumed), 0),
-            sa_func.coalesce(sa_func.sum(MealLog.protein_g), 0),
-            sa_func.coalesce(sa_func.sum(MealLog.carbs_g), 0),
-            sa_func.coalesce(sa_func.sum(MealLog.fat_g), 0),
-        ).where(
-            MealLog.patient_id == patient_id,
-            MealLog.logged_date == today,
-        )
-    )
-    cal_row = cal_q.one()
-    total_calories = float(cal_row[0])
-    protein_g = float(cal_row[1])
-    carbs_g = float(cal_row[2])
-    fat_g = float(cal_row[3])
-
-    # Add calories from confirmed meal choices (patient_meal_choices)
-    choice_cal_q = await session.execute(
-        select(sa_func.coalesce(sa_func.sum(PatientMealChoice.calories), 0)).where(
-            PatientMealChoice.patient_id == patient_id,
-            PatientMealChoice.date == today,
-        )
-    )
-    total_calories += float(choice_cal_q.scalar() or 0)
+    eaten = (await nutrition_by_day(session, patient_id, today, today)).get(today, {})
 
     # Progress row
     prog_q = await session.execute(
@@ -277,10 +281,11 @@ async def get_today_summary(
     prog = prog_q.scalars().first()
 
     return {
-        "total_calories": total_calories,
-        "protein_g": protein_g,
-        "carbs_g": carbs_g,
-        "fat_g": fat_g,
+        "total_calories": eaten.get("calories", 0.0),
+        "protein_g": eaten.get("protein", 0.0),
+        "carbs_g": eaten.get("carbs", 0.0),
+        "fat_g": eaten.get("fat", 0.0),
+        "fiber_g": eaten.get("fiber", 0.0),
         "water_glasses": prog.water_glasses if prog else 0,
         "steps": prog.steps if prog else 0,
     }
@@ -290,49 +295,11 @@ async def get_weekly_summary(
     session: AsyncSession, patient_id: int
 ) -> List[Dict[str, Any]]:
     """Return daily calorie totals for the last 7 days."""
-    today = date.today()
+    today = local_today()
     start = today - timedelta(days=6)
 
-    result = await session.execute(
-        select(
-            MealLog.logged_date,
-            sa_func.coalesce(sa_func.sum(MealLog.calories_consumed), 0).label("total_cal"),
-        )
-        .where(
-            MealLog.patient_id == patient_id,
-            MealLog.logged_date >= start,
-            MealLog.logged_date <= today,
-        )
-        .group_by(MealLog.logged_date)
-        .order_by(MealLog.logged_date)
-    )
-    rows = result.all()
-    return [{"date": str(r.logged_date), "calories": float(r.total_cal)} for r in rows]
-
-
-async def calculate_and_store_calorie_adjustment(
-    session: AsyncSession,
-    patient_id: int,
-    patient_tdee: float,
-    today_calories: float,
-) -> None:
-    """
-    Called when a patient's daily meal log total crosses 80% of TDEE.
-    Stores the surplus/deficit vs TDEE on today's ProgressLog row so
-    the next /meal-plan/adjust call can apply it to target_calories.
-
-    Caller must pass today_calories — avoids a redundant SUM query
-    since the caller already has this value.
-
-    Adjustment formula:
-      positive = deficit  (ate less than TDEE → eat more tomorrow)
-      negative = surplus  (ate more than TDEE → eat less tomorrow)
-      stored value = tdee - today_calories
-    """
-    adjustment = round(patient_tdee - today_calories, 2)
-    row = await _get_or_create_progress(session, patient_id, date.today())
-    row.calorie_adjustment = Decimal(str(adjustment))
-    await session.flush()
+    eaten = await nutrition_by_day(session, patient_id, start, today)
+    return [{"date": str(day), "calories": eaten[day]["calories"]} for day in sorted(eaten)]
 
 
 def _assert_within_edit_window(created_at: Optional[datetime], action: str) -> None:
@@ -390,6 +357,7 @@ async def update_meal_log(
                 setattr(log, orm_key, v)
 
     await session.flush()
+    await _store_daily_total(session, patient_id, log.logged_date)
     return log
 
 
@@ -408,6 +376,7 @@ async def delete_meal_log(
 
     await session.delete(log)
     await session.flush()
+    await _store_daily_total(session, patient_id, log.logged_date)
     return True
 
 
@@ -416,7 +385,7 @@ async def get_weight_history(
 ) -> list[dict]:
     """Return weight entries from ProgressLog for the last N days."""
     from datetime import timedelta
-    today = date.today()
+    today = local_today()
     start = today - timedelta(days=days - 1)
 
     result = await session.execute(
@@ -436,33 +405,17 @@ async def get_weight_history(
 
 
 async def get_weekly_report(
-    session: AsyncSession, patient_id: int, patient_tdee: float
+    session: AsyncSession, patient_id: int, calorie_target: float
 ) -> dict:
     """
     Full weekly summary: daily calories/water/steps vs targets.
     Returns 7 day breakdown + totals + averages.
     """
     from datetime import timedelta
-    today = date.today()
+    today = local_today()
     start = today - timedelta(days=6)
 
-    # Daily calories from meal_logs
-    cal_result = await session.execute(
-        select(
-            MealLog.logged_date,
-            sa_func.coalesce(sa_func.sum(MealLog.calories_consumed), 0).label("calories"),
-            sa_func.coalesce(sa_func.sum(MealLog.protein_g), 0).label("protein"),
-            sa_func.coalesce(sa_func.sum(MealLog.carbs_g), 0).label("carbs"),
-            sa_func.coalesce(sa_func.sum(MealLog.fat_g), 0).label("fat"),
-        )
-        .where(
-            MealLog.patient_id == patient_id,
-            MealLog.logged_date >= start,
-        )
-        .group_by(MealLog.logged_date)
-        .order_by(MealLog.logged_date)
-    )
-    cal_rows = {str(r.logged_date): r for r in cal_result.all()}
+    eaten = await nutrition_by_day(session, patient_id, start, today)
 
     # Daily activity from progress_logs
     prog_result = await session.execute(
@@ -482,10 +435,10 @@ async def get_weekly_report(
     for i in range(7):
         day = start + timedelta(days=i)
         day_str = str(day)
-        cal = cal_rows.get(day_str)
+        cal = eaten.get(day)
         prog = prog_rows.get(day_str)
 
-        day_calories = float(cal.calories) if cal else 0.0
+        day_calories = cal["calories"] if cal else 0.0
         day_water = prog.water_glasses if prog else 0
         day_steps = prog.steps if prog else 0
 
@@ -496,12 +449,12 @@ async def get_weekly_report(
         daily.append({
             "date": day_str,
             "calories_consumed": round(day_calories, 1),
-            "calorie_target": round(patient_tdee, 1),
+            "calorie_target": round(calorie_target, 1),
             "water_glasses": day_water or 0,
             "steps": day_steps or 0,
-            "protein_g": round(float(cal.protein), 1) if cal else 0.0,
-            "carbs_g": round(float(cal.carbs), 1) if cal else 0.0,
-            "fat_g": round(float(cal.fat), 1) if cal else 0.0,
+            "protein_g": round(cal["protein"], 1) if cal else 0.0,
+            "carbs_g": round(cal["carbs"], 1) if cal else 0.0,
+            "fat_g": round(cal["fat"], 1) if cal else 0.0,
         })
 
     return {
@@ -526,22 +479,19 @@ async def calculate_and_store_streak(
 ) -> int:
     """
     Count consecutive days (going backwards from today) where the patient
-    logged at least one meal. Store result in today's ProgressLog.streak_days.
+    logged a meal or chose one from the plan. A day that has only just begun
+    doesn't break the streak. Store result in today's ProgressLog.streak_days.
     Returns the streak count.
     """
     from datetime import timedelta
-    today = date.today()
+    today = local_today()
     streak = 0
     check_date = today
     MAX_STREAK_DAYS = 365
 
-    logged_days = set((await session.execute(
-        select(MealLog.logged_date).where(
-            MealLog.patient_id == patient_id,
-            MealLog.logged_date > today - timedelta(days=MAX_STREAK_DAYS),
-            MealLog.logged_date <= today,
-        ).distinct()
-    )).scalars())
+    logged_days = set(await nutrition_by_day(session, patient_id, today - timedelta(days=MAX_STREAK_DAYS), today))
+    if today not in logged_days:
+        check_date -= timedelta(days=1)
     while streak < MAX_STREAK_DAYS and check_date in logged_days:
         streak += 1
         check_date = check_date - timedelta(days=1)

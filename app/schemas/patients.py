@@ -1,6 +1,7 @@
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 from typing import Optional, Literal
 from datetime import date, datetime
+from ..core.clock import local_today
 from .user import ActivityLevel, DietType, HealthCondition
 from . import BoundedStrList
 
@@ -43,7 +44,7 @@ class OnboardingRequest(BaseModel):
     @field_validator("date_of_birth")
     @classmethod
     def dob_must_be_past(cls, v):
-        if v >= date.today():
+        if v >= local_today():
             raise ValueError("date_of_birth must be a past date")
         return v
 
@@ -102,6 +103,7 @@ class PatientProfileResponse(BaseModel):
     bmi: Optional[float]
     bmr: Optional[float]
     tdee: Optional[float]
+    daily_calorie_target: Optional[float] = None
     is_active: bool
     # Onboarding completion gate — used by login to skip re-onboarding
     disclaimer_accepted_at: Optional[datetime] = None

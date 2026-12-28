@@ -1,9 +1,11 @@
 import logging
-from datetime import date, datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.clock import age_on
+from ..services.progress_service import check_weight_update_allowed, log_weight
 from ..core.database import get_db
 from ..core.limiter import limiter
 from ..core.security import get_current_patient
@@ -33,15 +35,6 @@ logger = logging.getLogger(__name__)
 # loop can't GC them mid-run (asyncio only holds a weak reference otherwise).
 _background_tasks: set = set()
 
-
-def _derive_age(dob: date) -> int:
-    today = date.today()
-    return today.year - dob.year - (
-        (today.month, today.day) < (dob.month, dob.day)
-    )
-
-
-# ─── POST /api/v1/patients/onboarding ─────────────────────────────────────
 
 async def _generate_plan_background(patient_id: int, user_data: dict, replace: bool) -> None:
     from ..core.database import AsyncSessionLocal
@@ -84,7 +77,11 @@ async def onboard_patient(
     Idempotent — re-calling this overwrites previous onboarding data.
     """
     before = {f: getattr(patient, f) for f in PLAN_FIELDS}
-    age = _derive_age(body.date_of_birth)
+    # Doing the sign-up form again is not a way around the once-per-28-days weight rule.
+    if patient.weight_kg and float(patient.weight_kg) != body.weight_kg:
+        await check_weight_update_allowed(session, patient)
+        await log_weight(session, patient.id, body.weight_kg)
+    age = age_on(body.date_of_birth)
 
     bmr = calculate_bmr(
         body.gender,
@@ -125,8 +122,6 @@ async def onboard_patient(
             bmi=round(bmi, 2),
             bmr=round(bmr, 2),
             tdee=round(tdee, 2),
-            renewal_requested=False,
-            expiring_soon=False,
         )
     )
     await session.flush()

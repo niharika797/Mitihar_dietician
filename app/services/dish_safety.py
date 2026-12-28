@@ -195,7 +195,7 @@ def label_problem(diet_type: str, texts: Iterable[str]) -> str | None:
     return None
 
 
-async def _contents(session: AsyncSession, food_ids: Iterable[int] | None) -> dict[int, dict[str, Any]]:
+async def dish_contents(session: AsyncSession, food_ids: Iterable[int] | None) -> dict[int, dict[str, Any]]:
     """What is known about each dish; every live dish when food_ids is None."""
     scope = FoodItem.deleted_at.is_(None) if food_ids is None else FoodItem.id.in_(set(food_ids))
     dishes: dict[int, dict[str, Any]] = {
@@ -231,7 +231,7 @@ async def unsafe_for_plan(session: AsyncSession, user_data: Mapping[str, Any]) -
     """Every live dish the generator must not use: allergy conflicts, and dishes whose diet label is wrong."""
     res = restrictions(user_data["food_allergies"], user_data["medical_conditions"])
     return {
-        fid for fid, d in (await _contents(session, None)).items()
+        fid for fid, d in (await dish_contents(session, None)).items()
         if _allergy_conflicts(res, d["name"], d["ingredients"], d["declared"])
         or label_problem(d["diet"], (d["name"], *d["ingredients"]))
     }
@@ -247,7 +247,7 @@ async def dish_conflicts(session: AsyncSession, patient: Any, dishes: Iterable[M
     """
     dishes = list(dishes)
     res = restrictions(patient.food_allergies, patient.medical_conditions)
-    known = await _contents(session, {fid for d in dishes if (fid := d.get("food_id"))})
+    known = await dish_contents(session, {fid for d in dishes if (fid := d.get("food_id"))})
     avoid = set(get_avoid_tags(patient.medical_conditions or []))
     allowed = _DIET_ALLOWS.get(patient.diet_type)
     out = []
