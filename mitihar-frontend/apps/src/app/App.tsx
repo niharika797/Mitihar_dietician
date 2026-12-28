@@ -1,18 +1,9 @@
 import React from 'react';
 import { RouterProvider } from 'react-router';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
 import { Toaster } from 'sonner';
 import { router } from './routes.tsx';
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 60 * 1000,        // 1 minute — prevents hammering the API
-      retry: 1,                    // retry failed requests once before erroring
-      refetchOnWindowFocus: false, // doctors switch tabs constantly; no surprise refetches
-    },
-  },
-});
+import { queryClient } from '../lib/queryClient';
 
 export default function App() {
   return (

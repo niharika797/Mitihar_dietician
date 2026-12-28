@@ -100,7 +100,7 @@ export function AdminPatients() {
         )}
       </div>
 
-      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-x-auto">
         {isLoading ? (
           <div className="py-16 flex justify-center">
             <Loader2 size={24} className="animate-spin text-[#1E7C45]" />
@@ -139,13 +139,13 @@ export function AdminPatients() {
                   </td>
                   <td className="px-4 py-4">
                     <div>
-                      <p className="text-xs font-mono text-[#374151]">{(p as any).token_1 ?? '—'}</p>
-                      <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${(p as any).token_1_active ? 'bg-[#DCFCE7] text-[#15803d]' : 'bg-[#F3F4F6] text-[#6B7280]'}`}>
-                        {(p as any).token_1_active ? 'Active' : 'Inactive'}
+                      <p className="text-xs font-mono text-[#374151]">{p.token_1 ?? '—'}</p>
+                      <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${p.token_1_active ? 'bg-[#DCFCE7] text-[#15803d]' : 'bg-[#F3F4F6] text-[#6B7280]'}`}>
+                        {p.token_1_active ? 'Active' : 'Inactive'}
                       </span>
                     </div>
                   </td>
-                  <td className="px-4 py-4">{daysLeftLabel((p as any).token_1_expiry)}</td>
+                  <td className="px-4 py-4">{daysLeftLabel(p.token_1_expiry)}</td>
                   <td className="px-4 py-4">
                     <span className={`text-xs px-2 py-0.5 rounded-full ${
                       p.user_type === 'doctor_assigned'

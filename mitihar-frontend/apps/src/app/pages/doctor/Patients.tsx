@@ -10,6 +10,7 @@ import { doctorApi, PatientSummary, PendingRenewalItem, PendingApproval } from '
 import { qk } from '../../../lib/queryKeys';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 
 // ── helpers ───────────────────────────────────────────────────────────────────
 function daysLeft(expiry: string | null): number | null {
@@ -57,6 +58,7 @@ export function Patients() {
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
+  const [confirming, setConfirming] = useState<PatientSummary | 'all' | null>(null);
 
   const handleSearch = useCallback((val: string) => {
     setSearch(val);
@@ -128,7 +130,7 @@ export function Patients() {
               {pendingRenewals.length} patient{pendingRenewals.length > 1 ? 's' : ''} requesting renewal
             </p>
           </div>
-          <Button variant="primary" size="sm" onClick={() => approveAllMut.mutate()} disabled={approveAllMut.isPending}>
+          <Button variant="primary" size="sm" onClick={() => setConfirming('all')} disabled={approveAllMut.isPending}>
             {approveAllMut.isPending
               ? <Loader2 size={14} className="animate-spin" />
               : <CheckCircle size={14} />}
@@ -162,10 +164,10 @@ export function Patients() {
             <p className="text-sm text-muted-foreground">No patients found</p>
           </div>
         ) : (
-          <table className="w-full min-w-[900px]">
+          <table className="w-full min-w-[640px]">
             <thead>
               <tr className="bg-input-background border-b border-border">
-                {['Patient', 'Token 1', 'Token 2 / Last Visit', 'Days Left', 'Visits (Month)', 'Renewal', ''].map(h => (
+                {['Patient', 'Token 1', 'Days Left', 'Renewal', ''].map(h => (
                   <th key={h} className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground whitespace-nowrap">{h}</th>
                 ))}
               </tr>
@@ -175,7 +177,7 @@ export function Patients() {
                 <PatientRow
                   key={p.id} patient={p}
                   onView={() => navigate(`/doctor/patients/${p.id}`)}
-                  onApprove={() => approveMut.mutate(p.id)}
+                  onApprove={() => setConfirming(p)}
                   approving={approveMut.isPending && approveMut.variables === p.id}
                   hasPendingApproval={pendingApprovalIds.has(p.id)}
                 />
@@ -216,6 +218,21 @@ export function Patients() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirming !== null}
+        title={confirming === 'all' ? `Approve all ${pendingRenewals.length} renewals?` : 'Approve this renewal?'}
+        description={confirming === 'all'
+          ? 'Every patient who asked gets another subscription period.'
+          : `${confirming?.name} gets another subscription period.`}
+        confirmLabel="Approve"
+        onConfirm={() => {
+          if (confirming === 'all') approveAllMut.mutate();
+          else if (confirming) approveMut.mutate(confirming.id);
+          setConfirming(null);
+        }}
+        onCancel={() => setConfirming(null)}
+      />
     </div>
   );
 }
@@ -255,13 +272,9 @@ function PatientRow({
       <td className="px-4 py-4">
         <Token1Badge active={patient.token_1_active} token={patient.token_1} />
       </td>
-      <td className="px-4 py-4 text-xs text-muted-foreground">
-        —
-      </td>
       <td className="px-4 py-4">
         <DaysLeftBadge expiry={patient.token_1_expiry} />
       </td>
-      <td className="px-4 py-4 text-sm text-secondary-foreground tabular-nums">—</td>
       <td className="px-4 py-4">
         {patient.renewal_requested ? (
           <Button variant="primary" size="sm" onClick={onApprove} disabled={approving}>

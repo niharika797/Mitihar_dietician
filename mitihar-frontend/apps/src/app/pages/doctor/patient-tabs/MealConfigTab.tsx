@@ -165,13 +165,11 @@ export function MealConfigTab({ patientId }: MealConfigTabProps) {
       doctorApi.patchMealConfig(patientId, { meal_split: split, regenerate_plan: true }),
     onSuccess: result => {
       queryClient.invalidateQueries({ queryKey: qk.patientMealConfig(patientId) });
-      toast.success('Config saved. Plan regenerating…');
-      if (!result.plan_regenerated && result.error) {
-        toast.error(`Regen failed: ${result.error}`);
-      }
-      setTimeout(() => {
-        queryClient.invalidateQueries({ queryKey: qk.patientPlan(patientId) });
-      }, 2000);
+      if (result.plan_regenerated) toast.success('Saved, and a new plan is ready');
+      else toast.error(`Saved, but no new plan was made${result.error ? `: ${result.error}` : ''}`);
+      queryClient.invalidateQueries({ queryKey: qk.patientPlan(patientId) });
+      queryClient.invalidateQueries({ queryKey: qk.weeklyPlan(patientId) });
+      queryClient.invalidateQueries({ queryKey: qk.pendingApprovals() });
     },
     onError: (err: unknown) => {
       const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;

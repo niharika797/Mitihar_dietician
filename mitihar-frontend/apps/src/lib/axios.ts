@@ -69,12 +69,13 @@ apiClient.interceptors.response.use(
       _retry?: boolean;
     };
 
-    const isRefreshEndpoint = originalRequest?.url?.includes('/auth/refresh');
+    // A 401 from a sign-in route means wrong details, not an expired session.
+    const isSignIn = /\/auth\/(refresh|.*login)/.test(originalRequest?.url ?? '');
 
     if (
       error.response?.status !== 401 ||
       originalRequest?._retry ||
-      isRefreshEndpoint
+      isSignIn
     ) {
       return Promise.reject(error);
     }

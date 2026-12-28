@@ -175,7 +175,7 @@ export function WeeklySummaryTab({ patientId }: WeeklySummaryTabProps) {
                     </div>
                     <div className="flex items-center gap-3">
                       {hasAnyConfirmed
-                        ? <span className="text-xs text-primary font-medium">{day.meals_confirmed}/3 meals confirmed</span>
+                        ? <span className="text-xs text-primary font-medium">{day.meals_confirmed}/{day.meals_total} meals confirmed</span>
                         : <span className="text-xs text-muted-foreground">No confirmations</span>
                       }
                     </div>

@@ -143,7 +143,7 @@ export function AdminOverview() {
       )}
 
       {/* Doctor table */}
-      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-x-auto">
         <div className="px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between">
           <p className="text-base font-medium text-[#111827]">Registered Doctors</p>
           <button

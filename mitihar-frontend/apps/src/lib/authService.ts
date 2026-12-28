@@ -14,7 +14,8 @@
  */
 
 import apiClient from './axios';
-import { useAuthStore } from '../stores/authStore';
+import { queryClient } from './queryClient';
+import { useAuthStore, type UserRole } from '../stores/authStore';
 import type {
   LoginResult,
   MFALoginRequest,
@@ -108,6 +109,27 @@ export async function refreshToken(): Promise<string> {
   return data.access_token;
 }
 
+// ─── Own account (doctor or admin) ───────────────────────────────────────────
+
+export interface MyAccount { id: number; role: UserRole; name: string; email: string; mfa_enabled: boolean }
+
+export const getMyAccount = () => apiClient.get<MyAccount>('/auth/me').then(r => r.data);
+
+export const mfaSetup = (role: UserRole) =>
+  apiClient.post<{ totp_uri: string }>(`/auth/${role}/mfa-setup`).then(r => r.data);
+
+export const mfaConfirm = (role: UserRole, totp_code: string) =>
+  apiClient.post(`/auth/${role}/mfa-confirm`, { totp_code });
+
+export const mfaDisable = (role: UserRole, totp_code: string) =>
+  apiClient.post(`/auth/${role}/mfa-disable`, { totp_code });
+
+/** The server signs out every other session and sends a new token for this one. */
+export async function changePassword(current_password: string, new_password: string): Promise<void> {
+  const { data } = await apiClient.post<LoginResponse>('/auth/change-password', { current_password, new_password });
+  useAuthStore.getState().setAccessToken(data.access_token);
+}
+
 // ─── Commit login response to Zustand store ──────────────────────────────────
 // Call this after receiving a successful LoginResponse (non-MFA or post-MFA).
 // Decodes the JWT to extract user_id and email (used as display name fallback).
@@ -149,4 +171,5 @@ export function logout(): void {
 
   // Always clear local state immediately — navigation happens in the caller
   useAuthStore.getState().clearAuth();
+  queryClient.clear();
 }

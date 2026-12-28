@@ -9,6 +9,8 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { adminApi, DoctorAdminView, CreateDoctorBody, UpdateDoctorBody } from '../../../lib/adminApi';
 import { aqk } from '../../../lib/queryKeys';
+import { apiError } from '../../../lib/apiError';
+import { useEscape } from '../../hooks/useEscape';
 import { EASE_OUT } from '../../lib/motion-tokens';
 
 const PAGE_SIZE = 10;
@@ -20,6 +22,7 @@ const EMPTY_FORM: CreateDoctorBody = {
 };
 
 function OnboardModal({ onClose }: { onClose: () => void }) {
+  useEscape(onClose);
   const queryClient = useQueryClient();
   const [form, setForm] = useState<CreateDoctorBody>(EMPTY_FORM);
 
@@ -31,10 +34,7 @@ function OnboardModal({ onClose }: { onClose: () => void }) {
       toast.success(`Dr. ${doc.name} onboarded successfully`);
       onClose();
     },
-    onError: (err: any) => {
-      const msg = err?.response?.data?.detail ?? 'Failed to create doctor';
-      toast.error(typeof msg === 'string' ? msg : 'Failed to create doctor');
-    },
+    onError: (err) => toast.error(apiError(err, 'Failed to create doctor')),
   });
 
   const set = (k: keyof CreateDoctorBody) =>
@@ -49,7 +49,6 @@ function OnboardModal({ onClose }: { onClose: () => void }) {
       <motion.div
         className="absolute inset-0 bg-black/40"
         onClick={onClose}
-        onKeyDown={(e) => e.key === "Escape" && (onClose)}
         role="button"
         aria-label="Close dialog"
         tabIndex={0}
@@ -148,6 +147,7 @@ function OnboardModal({ onClose }: { onClose: () => void }) {
 
 // ── Edit Doctor Modal ─────────────────────────────────────────────────────────
 function EditDoctorModal({ doctor, onClose }: { doctor: DoctorAdminView; onClose: () => void }) {
+  useEscape(onClose);
   const queryClient = useQueryClient();
   const [form, setForm] = useState<UpdateDoctorBody>({
     name: doctor.name,
@@ -160,20 +160,17 @@ function EditDoctorModal({ doctor, onClose }: { doctor: DoctorAdminView; onClose
   const updateMutation = useMutation({
     mutationFn: () => adminApi.updateDoctor(doctor.id, {
       name: form.name?.trim() || undefined,
-      specialization: form.specialization?.trim() || undefined,
-      clinic_name: form.clinic_name?.trim() || undefined,
-      city: form.city?.trim() || undefined,
-      phone: form.phone?.trim() || undefined,
+      specialization: form.specialization?.trim(),
+      clinic_name: form.clinic_name?.trim(),
+      city: form.city?.trim(),
+      phone: form.phone?.trim(),
     }),
     onSuccess: (updated) => {
       queryClient.invalidateQueries({ queryKey: aqk.doctors() });
       toast.success(`${updated.name} updated`);
       onClose();
     },
-    onError: (err: any) => {
-      const msg = err?.response?.data?.detail ?? 'Failed to update doctor';
-      toast.error(typeof msg === 'string' ? msg : 'Failed to update doctor');
-    },
+    onError: (err) => toast.error(apiError(err, 'Failed to update doctor')),
   });
 
   const set = (k: keyof UpdateDoctorBody) =>
@@ -187,7 +184,6 @@ function EditDoctorModal({ doctor, onClose }: { doctor: DoctorAdminView; onClose
       <motion.div
         className="absolute inset-0 bg-black/40"
         onClick={onClose}
-        onKeyDown={(e) => e.key === 'Escape' && onClose()}
         role="button"
         aria-label="Close dialog"
         tabIndex={0}
@@ -283,11 +279,12 @@ export function AdminDoctors() {
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const paginated = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
-  const deactivateMutation = useMutation({
-    mutationFn: adminApi.deactivateDoctor,
-    onSuccess: () => {
+  const statusMutation = useMutation({
+    mutationFn: ({ id, active }: { id: number; active: boolean }) =>
+      active ? adminApi.activateDoctor(id) : adminApi.deactivateDoctor(id),
+    onSuccess: (_, { active }) => {
       queryClient.invalidateQueries({ queryKey: aqk.doctors() });
-      toast.success(`${confirmDialog.docName} deactivated`);
+      toast.success(`${confirmDialog.docName} ${active ? 'activated' : 'deactivated'}`);
       setConfirmDialog(prev => ({ ...prev, open: false }));
     },
     onError: (err: any) => toast.error(err?.response?.data?.detail ?? 'Failed'),
@@ -306,7 +303,7 @@ export function AdminDoctors() {
 
   const handleConfirm = () => {
     if (confirmDialog.action === 'deactivate' || confirmDialog.action === 'activate') {
-      deactivateMutation.mutate(confirmDialog.docId);
+      statusMutation.mutate({ id: confirmDialog.docId, active: confirmDialog.action === 'activate' });
     } else {
       deleteMutation.mutate(confirmDialog.docId);
     }
@@ -338,7 +335,7 @@ export function AdminDoctors() {
         />
       </div>
 
-      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-x-auto">
         {isLoading ? (
           <div className="py-16 flex justify-center">
             <Loader2 size={24} className="animate-spin text-[#1E7C45]" />
@@ -467,7 +464,7 @@ export function AdminDoctors() {
           confirmDialog.action === 'delete'
             ? `This will remove ${confirmDialog.docName} and disconnect all their patients. This cannot be undone.`
             : confirmDialog.action === 'deactivate'
-            ? `This will suspend ${confirmDialog.docName}'s access. Patient data is preserved.`
+            ? `This will suspend ${confirmDialog.docName}'s access and sign them out. Their patients stay with them: no one can approve plans or renewals for those patients until you activate the doctor again.`
             : `This will restore ${confirmDialog.docName}'s access to the platform.`
         }
         confirmLabel={

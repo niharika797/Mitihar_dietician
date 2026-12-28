@@ -465,22 +465,6 @@ export const doctorApi = {
     body: { patient_ids: number[]; meal_type: string; meal_date: string; note?: string; override_reason?: string },
   ) => apiClient.post<AssignRecipeResult>(`/doctor/recipes/${recipeId}/assign`, body).then(r => r.data),
 
-  // MFA setup flow (auth endpoints, not doctor endpoints)
-  mfaSetup: () =>
-    apiClient
-      .post<{ message: string; totp_uri: string }>('/auth/doctor/mfa-setup')
-      .then(r => r.data),
-
-  mfaConfirm: (totp_code: string) =>
-    apiClient
-      .post<{ message: string }>('/auth/doctor/mfa-confirm', { totp_code })
-      .then(r => r.data),
-
-  mfaDisable: (totp_code: string) =>
-    apiClient
-      .post<{ message: string }>('/auth/doctor/mfa-disable', { totp_code })
-      .then(r => r.data),
-
   // Fetch all patients (for assign modal — page_size=100)
   listAllPatients: () =>
     apiClient

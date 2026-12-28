@@ -7,6 +7,7 @@ import {
 import { adminApi, DoctorAdminView } from '../../../lib/adminApi';
 import { aqk } from '../../../lib/queryKeys';
 import apiClient from '../../../lib/axios';
+import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 
 type BillingTab = 'consultations' | 'codes' | 'renewals';
 
@@ -62,14 +63,14 @@ function ConsultationsTab() {
       )}
 
       {/* Per-doctor breakdown */}
-      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-x-auto">
         <div className="px-5 py-4 border-b border-[#E5E7EB]">
           <p className="text-base font-medium text-[#111827]">Per-Doctor Breakdown — {data?.month}</p>
         </div>
         <table className="w-full">
           <thead>
             <tr className="bg-[#F9FAFB] border-b border-[#E5E7EB]">
-              {['Doctor', 'Patients', 'Consultations', 'Revenue Generated', 'Platform Royalty (6%)'].map(h => (
+              {['Doctor', 'Patients', 'Consultations', 'Revenue Generated', 'Platform Royalty (2%)'].map(h => (
                 <th key={h} className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-[#6B7280] whitespace-nowrap">{h}</th>
               ))}
             </tr>
@@ -151,6 +152,7 @@ function GenerateCodesPanel({ doctors }: { doctors: DoctorAdminView[] }) {
 
 // ── Codes Tab ─────────────────────────────────────────────────────────────────
 function CodesTab({ doctors }: { doctors: DoctorAdminView[] }) {
+  const [shown, setShown] = useState(100);
   const { data: codes = [], isLoading } = useQuery({
     queryKey: aqk.codes(),
     queryFn: () => adminApi.listCodes(),
@@ -160,7 +162,7 @@ function CodesTab({ doctors }: { doctors: DoctorAdminView[] }) {
   return (
     <div>
       <GenerateCodesPanel doctors={doctors} />
-      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-x-auto">
         <div className="px-5 py-3 bg-[#F9FAFB] border-b border-[#E5E7EB] flex items-center justify-between">
           <p className="text-sm font-medium text-[#111827]">All Codes</p>
           <p className="text-xs text-[#9CA3AF]">{codes.length} codes</p>
@@ -177,7 +179,7 @@ function CodesTab({ doctors }: { doctors: DoctorAdminView[] }) {
               </tr>
             </thead>
             <tbody>
-              {codes.slice(0, 100).map((c: any) => (
+              {codes.slice(0, shown).map((c: any) => (
                 <tr key={c.id} className="border-b border-[#F3F4F6] last:border-0 hover:bg-[#F9FAFB]">
                   <td className="px-4 py-3"><code className="text-xs font-mono font-semibold text-[#111827]">{c.code}</code></td>
                   <td className="px-4 py-3 text-sm text-[#374151] tabular-nums">{c.doctor_id}</td>
@@ -194,6 +196,12 @@ function CodesTab({ doctors }: { doctors: DoctorAdminView[] }) {
             </tbody>
           </table>
         )}
+        {codes.length > shown && (
+          <button onClick={() => setShown(n => n + 100)}
+            className="w-full h-10 border-t border-[#E5E7EB] text-sm text-[#1E7C45] hover:bg-[#F9FAFB]">
+            Show more ({codes.length - shown} left)
+          </button>
+        )}
       </div>
     </div>
   );
@@ -201,6 +209,7 @@ function CodesTab({ doctors }: { doctors: DoctorAdminView[] }) {
 
 // ── Renewals Tab ──────────────────────────────────────────────────────────────
 function RenewalsTab() {
+  const [confirming, setConfirming] = useState<{ patient_id: number; patient_name: string } | null>(null);
   const queryClient = useQueryClient();
   const { data: renewals = [], isLoading } = useQuery({
     queryKey: aqk.renewals(),
@@ -219,7 +228,7 @@ function RenewalsTab() {
   });
 
   return (
-    <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+    <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-x-auto">
       <div className="px-5 py-4 border-b border-[#E5E7EB] flex items-center justify-between">
         <p className="text-base font-medium text-[#111827]">Pending Renewals</p>
         <p className="text-xs text-[#9CA3AF]">{renewals.length} pending</p>
@@ -256,7 +265,7 @@ function RenewalsTab() {
                   {r.renewal_requested_at ? new Date(r.renewal_requested_at).toLocaleDateString('en-IN') : '—'}
                 </td>
                 <td className="px-4 py-4">
-                  <button onClick={() => overrideMut.mutate(r.patient_id)}
+                  <button onClick={() => setConfirming(r)}
                     disabled={overrideMut.isPending}
                     className="flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-[#1E7C45] text-white text-xs hover:bg-[#166534] disabled:opacity-50">
                     <CheckCircle size={11} /> Approve
@@ -267,6 +276,14 @@ function RenewalsTab() {
           </tbody>
         </table>
       )}
+      <ConfirmDialog
+        open={confirming !== null}
+        title="Approve this renewal?"
+        description={`${confirming?.patient_name} gets another subscription period. This is done in place of their doctor.`}
+        confirmLabel="Approve"
+        onConfirm={() => { overrideMut.mutate(confirming!.patient_id); setConfirming(null); }}
+        onCancel={() => setConfirming(null)}
+      />
     </div>
   );
 }

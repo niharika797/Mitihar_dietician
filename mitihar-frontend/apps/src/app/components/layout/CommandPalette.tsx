@@ -1,8 +1,12 @@
-import React, { useEffect, useCallback } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Command } from 'cmdk';
 import { Search, Users, ChefHat, LayoutDashboard, Bell, Settings, CreditCard } from 'lucide-react';
 import { useNavigate } from 'react-router';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { doctorApi } from '../../../lib/doctorApi';
+import { qk } from '../../../lib/queryKeys';
+import { useEscape } from '../../hooks/useEscape';
 import { EASE_STANDARD } from '../../lib/motion-tokens';
 
 interface CommandPaletteProps {
@@ -17,10 +21,6 @@ const doctorCommands = [
   { group: 'Navigation', icon: <Bell size={15} />, label: 'Requests', to: '/doctor/requests' },
   { group: 'Navigation', icon: <ChefHat size={15} />, label: 'Recipes', to: '/doctor/recipes' },
   { group: 'Navigation', icon: <Settings size={15} />, label: 'Settings', to: '/doctor/settings' },
-  { group: 'Patients', icon: <Users size={15} />, label: 'Radha Sharma — Patient', to: '/doctor/patients/pat1' },
-  { group: 'Patients', icon: <Users size={15} />, label: 'Meena Joshi — Patient', to: '/doctor/patients/pat2' },
-  { group: 'Patients', icon: <Users size={15} />, label: 'Suresh Kumar — Patient', to: '/doctor/patients/pat3' },
-  { group: 'Patients', icon: <Users size={15} />, label: 'Arjun Patel — Patient', to: '/doctor/patients/pat5' },
   { group: 'Actions', icon: <Bell size={15} />, label: 'View Pending Requests', to: '/doctor/requests' },
   { group: 'Actions', icon: <CreditCard size={15} />, label: 'Manage Subscription Codes', to: '/doctor/settings' },
 ];
@@ -35,22 +35,26 @@ const adminCommands = [
 
 export function CommandPalette({ open, onClose, role }: CommandPaletteProps) {
   const navigate = useNavigate();
-  const commands = role === 'doctor' ? doctorCommands : adminCommands;
+  const [search, setSearch] = useState('');
+  const [debounced, setDebounced] = useState('');
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+  useEffect(() => { if (!open) setSearch(''); }, [open]);
+
+  const { data: found } = useQuery({
+    queryKey: qk.patients(1, debounced),
+    queryFn: () => doctorApi.listPatients(1, debounced),
+    enabled: open && role === 'doctor' && debounced.length > 1,
+  });
+  const patients = (debounced.length > 1 && found?.patients || []).map(p => ({
+    group: 'Patients', icon: <Users size={15} />, label: `${p.name} (${p.email})`, to: `/doctor/patients/${p.id}`,
+  }));
+  const commands = role === 'doctor' ? [...doctorCommands, ...patients] : adminCommands;
   const prefersReducedMotion = useReducedMotion();
 
-  const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-      e.preventDefault();
-      if (open) onClose();
-      // parent handles opening
-    }
-    if (e.key === 'Escape') onClose();
-  }, [open, onClose]);
-
-  useEffect(() => {
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [handleKeyDown]);
+  useEscape(onClose, open); // the shell handles Ctrl+K
 
   const groups = open ? [...new Set(commands.map(c => c.group))] : [];
 
@@ -61,7 +65,6 @@ export function CommandPalette({ open, onClose, role }: CommandPaletteProps) {
           <motion.div
             className="absolute inset-0 bg-black/40 backdrop-blur-sm"
             onClick={onClose}
-            onKeyDown={(e) => e.key === "Escape" && onClose()}
             role="button"
             aria-label="Close command palette"
             tabIndex={0}
@@ -84,8 +87,11 @@ export function CommandPalette({ open, onClose, role }: CommandPaletteProps) {
           <div className="flex items-center gap-3 px-4 border-b border-border">
             <Search size={16} className="text-muted-foreground flex-shrink-0" />
             <Command.Input
-              aria-label="Search patients, pages, and actions"
-              placeholder="Search patients, pages, actions..."
+              autoFocus
+              value={search}
+              onValueChange={setSearch}
+              aria-label={role === 'doctor' ? 'Search patients, pages and actions' : 'Search pages'}
+              placeholder={role === 'doctor' ? 'Search patients, pages, actions...' : 'Search pages...'}
               className="flex-1 h-12 bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
             />
             <kbd className="flex items-center gap-0.5 rounded border border-border bg-input-background px-1.5 text-[10px] text-muted-foreground">
@@ -104,7 +110,7 @@ export function CommandPalette({ open, onClose, role }: CommandPaletteProps) {
               >
                 {commands.filter(c => c.group === group).map(cmd => (
                   <Command.Item
-                    key={cmd.to}
+                    key={cmd.label}
                     value={cmd.label}
                     onSelect={() => { navigate(cmd.to); onClose(); }}
                     className="flex items-center gap-3 px-4 py-2.5 text-sm text-secondary-foreground cursor-pointer data-[selected=true]:bg-brand-50 data-[selected=true]:text-primary transition-colors"

@@ -205,7 +205,7 @@ export function FoodDatabase() {
         )
       ) : (
         /* ── All / Rejected: table ── */
-        <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+        <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-x-auto">
           {items.length === 0 ? (
             <div className="py-16 flex flex-col items-center">
               <Utensils size={32} className="text-[#D1D5DB] mb-3" />

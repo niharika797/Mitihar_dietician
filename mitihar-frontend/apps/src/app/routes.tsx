@@ -1,23 +1,6 @@
 import { createBrowserRouter, redirect } from 'react-router';
 import { Login } from './pages/Login';
 import { RequireAuth } from './components/auth/RequireAuth';
-import { DoctorShell } from './pages/doctor/DoctorShell';
-import { DoctorOverview } from './pages/doctor/Overview';
-import { Patients } from './pages/doctor/Patients';
-import { PatientDetail } from './pages/doctor/PatientDetail';
-import { Requests } from './pages/doctor/Requests';
-import { Recipes } from './pages/doctor/Recipes';
-import { DataReview as DoctorDataReview } from './pages/doctor/DataReview';
-import { DoctorSettings } from './pages/doctor/Settings';
-import { AdminShell } from './pages/admin/AdminShell';
-import { AdminOverview } from './pages/admin/AdminOverview';
-import { AdminDoctors } from './pages/admin/AdminDoctors';
-import { AdminPatients } from './pages/admin/AdminPatients';
-import { FoodDatabase } from './pages/admin/FoodDatabase';
-import { DataReview as AdminDataReview } from './pages/admin/DataReview';
-import { AdminBilling } from './pages/admin/Billing';
-import { AuditLogs } from './pages/admin/AuditLogs';
-import { AdminSettings } from './pages/admin/AdminSettings';
 
 export const router = createBrowserRouter([
   {
@@ -28,19 +11,20 @@ export const router = createBrowserRouter([
   // ── Doctor routes — protected by RequireAuth ──────────────────────────────
   {
     path: '/doctor',
+    HydrateFallback: () => null,
     element: <RequireAuth allowedRole="doctor" />,
     children: [
       {
-        Component: DoctorShell,
+        lazy: async () => ({ Component: (await import('./pages/doctor/DoctorShell')).DoctorShell }),
         children: [
           { index: true, loader: () => redirect('/doctor/overview') },
-          { path: 'overview', Component: DoctorOverview },
-          { path: 'patients', Component: Patients },
-          { path: 'patients/:id', Component: PatientDetail },
-          { path: 'requests', Component: Requests },
-          { path: 'recipes', Component: Recipes },
-          { path: 'data-review', Component: DoctorDataReview },
-          { path: 'settings', Component: DoctorSettings },
+          { path: 'overview', lazy: async () => ({ Component: (await import('./pages/doctor/Overview')).DoctorOverview }) },
+          { path: 'patients', lazy: async () => ({ Component: (await import('./pages/doctor/Patients')).Patients }) },
+          { path: 'patients/:id', lazy: async () => ({ Component: (await import('./pages/doctor/PatientDetail')).PatientDetail }) },
+          { path: 'requests', lazy: async () => ({ Component: (await import('./pages/doctor/Requests')).Requests }) },
+          { path: 'recipes', lazy: async () => ({ Component: (await import('./pages/doctor/Recipes')).Recipes }) },
+          { path: 'data-review', lazy: async () => ({ Component: (await import('./pages/doctor/DataReview')).DataReview }) },
+          { path: 'settings', lazy: async () => ({ Component: (await import('./pages/doctor/Settings')).DoctorSettings }) },
         ],
       },
     ],
@@ -49,20 +33,21 @@ export const router = createBrowserRouter([
   // ── Admin routes — protected by RequireAuth ───────────────────────────────
   {
     path: '/admin',
+    HydrateFallback: () => null,
     element: <RequireAuth allowedRole="admin" />,
     children: [
       {
-        Component: AdminShell,
+        lazy: async () => ({ Component: (await import('./pages/admin/AdminShell')).AdminShell }),
         children: [
           { index: true, loader: () => redirect('/admin/overview') },
-          { path: 'overview', Component: AdminOverview },
-          { path: 'doctors', Component: AdminDoctors },
-          { path: 'patients', Component: AdminPatients },
-          { path: 'food-database', Component: FoodDatabase },
-          { path: 'data-review', Component: AdminDataReview },
-          { path: 'billing', Component: AdminBilling },
-          { path: 'audit-logs', Component: AuditLogs },
-          { path: 'settings', Component: AdminSettings },
+          { path: 'overview', lazy: async () => ({ Component: (await import('./pages/admin/AdminOverview')).AdminOverview }) },
+          { path: 'doctors', lazy: async () => ({ Component: (await import('./pages/admin/AdminDoctors')).AdminDoctors }) },
+          { path: 'patients', lazy: async () => ({ Component: (await import('./pages/admin/AdminPatients')).AdminPatients }) },
+          { path: 'food-database', lazy: async () => ({ Component: (await import('./pages/admin/FoodDatabase')).FoodDatabase }) },
+          { path: 'data-review', lazy: async () => ({ Component: (await import('./pages/admin/DataReview')).DataReview }) },
+          { path: 'billing', lazy: async () => ({ Component: (await import('./pages/admin/Billing')).AdminBilling }) },
+          { path: 'audit-logs', lazy: async () => ({ Component: (await import('./pages/admin/AuditLogs')).AuditLogs }) },
+          { path: 'settings', lazy: async () => ({ Component: (await import('./pages/admin/AdminSettings')).AdminSettings }) },
         ],
       },
     ],

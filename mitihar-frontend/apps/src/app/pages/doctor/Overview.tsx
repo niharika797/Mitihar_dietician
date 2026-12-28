@@ -94,6 +94,8 @@ export function DoctorOverview() {
   }
 
   const pendingRequests = requests.filter(r => r.status === 'pending');
+  const hour = new Date().getHours();
+  const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 
   return (
     <div className="p-6 max-w-[1400px]">
@@ -101,7 +103,7 @@ export function DoctorOverview() {
       <div className="flex items-start justify-between mb-6">
         <div>
           <h1 data-tour="tour-overview" className="text-2xl font-semibold text-foreground tracking-tight">
-            Good morning, Dr. {doctorName.split(' ').pop()} 👋
+            {greeting}, Dr. {doctorName.split(' ').pop()} 👋
           </h1>
           <p className="text-sm text-muted-foreground mt-0.5">{dayName}, {dateStr}</p>
         </div>

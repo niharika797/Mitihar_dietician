@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Button } from './Button';
+import { useEscape } from '../../hooks/useEscape';
 import { EASE_OUT } from '../../lib/motion-tokens';
 
 interface ConfirmDialogProps {
@@ -26,6 +27,7 @@ export function ConfirmDialog({
   onCancel,
 }: ConfirmDialogProps) {
   const prefersReducedMotion = useReducedMotion();
+  useEscape(onCancel, open);
 
   return (
     <AnimatePresence>
@@ -34,7 +36,6 @@ export function ConfirmDialog({
           <motion.div
             className="absolute inset-0 bg-black/40"
             onClick={onCancel}
-            onKeyDown={(e) => e.key === "Escape" && onCancel()}
             role="button"
             aria-label="Close dialog"
             tabIndex={0}

@@ -46,6 +46,9 @@ export interface AdminPatientView {
   doctor_id: number | null;
   bmi: number | null;
   created_at: string;
+  token_1: string | null;
+  token_1_active: boolean;
+  token_1_expiry: string | null;
 }
 
 export interface PaginatedAdminPatients {
@@ -149,6 +152,9 @@ export const adminApi = {
 
   deactivateDoctor: (id: number) =>
     apiClient.patch(`/admin/doctors/${id}/deactivate`).then(r => r.data),
+
+  activateDoctor: (id: number) =>
+    apiClient.patch(`/admin/doctors/${id}/activate`).then(r => r.data),
 
   deleteDoctor: (id: number) =>
     apiClient.delete(`/admin/doctors/${id}`).then(r => r.data),

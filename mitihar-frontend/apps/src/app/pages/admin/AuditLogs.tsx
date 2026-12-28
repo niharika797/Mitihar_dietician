@@ -105,7 +105,7 @@ export function AuditLogs() {
       </div>
 
       {/* Table */}
-      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
+      <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-x-auto">
         {isLoading ? (
           <div className="py-16 flex justify-center">
             <Loader2 size={24} className="animate-spin text-[#1E7C45]" />
