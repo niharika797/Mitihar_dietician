@@ -18,6 +18,7 @@ load_dotenv()
 
 from sqlalchemy import text
 from app.core.database import AsyncSessionLocal
+from app.services.dish_safety import dish_contents, suggest_allergens
 
 # Minimum grams of a triggering ingredient to propagate an avoid_tag to the recipe.
 AVOID_MIN_G: dict[str, float] = {
@@ -142,7 +143,9 @@ async def main() -> None:
         avoid_dist: dict[str, int] = defaultdict(int)
         prefer_dist: dict[str, int] = defaultdict(int)
 
-        all_fids = (await db.execute(text("SELECT id FROM food_items"))).fetchall()
+        # A dish whose tags a doctor has locked keeps them.
+        all_fids = (await db.execute(text("SELECT id FROM food_items WHERE NOT tags_locked"))).fetchall()
+        contents = await dish_contents(db, [r.id for r in all_fids])
         for row in all_fids:
             fid = row.id
             ings = food_ings.get(fid, [])
@@ -150,6 +153,10 @@ async def main() -> None:
                 updates.append(("[]", "[]", fid))
                 continue
             avoid, prefer = derive_tags(ings)
+            # The name or the doctor's answer can show gluten that the amounts do not.
+            food = contents[fid]
+            if "gluten" in {*suggest_allergens(food["name"], *food["ingredients"]), *(food["declared"] or ())}:
+                prefer = [t for t in prefer if t != "gluten_free"]
             for t in avoid:
                 avoid_dist[t] += 1
             for t in prefer:

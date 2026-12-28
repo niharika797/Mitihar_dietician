@@ -9,7 +9,7 @@ dump instead — no API keys, no Firebase required.
 after the Stage-6 dedup; 153 soft-deleted merge-losers + 183 parked conflicts carried along),
 950 ingredients (with IFCT2017 nutrition), ~18k `recipe_ingredients`, 180 meal templates, plus
 the medical `avoid_tags`/`prefer_tags` and `name_normalized`. **No patient/doctor data** — create
-your own accounts (step 4). FK-clean (doctor links nulled) and dedup-clean, so it restores into a
+your own accounts (step 5). FK-clean (doctor links nulled) and dedup-clean, so it restores into a
 fresh schema (which now includes the `uq_fi_canonical` unique index) without collision.
 
 ## Setup (fresh clone)
@@ -34,13 +34,28 @@ fresh schema (which now includes the `uq_fi_canonical` unique index) without col
    Get-Content db-backups\mityahar_content_2026-07-31.sql | `
      docker exec -e PGPASSWORD=$env:POSTGRES_PASSWORD -i mityahar_postgres psql -U admin -d mityahar_db
    ```
-4. Seed your own accounts (plain inserts, no API):
+4. Correct the restored data (about 20 seconds). The dump is from before the August 2026 quantity
+   fixes and still has wrong diet labels, so do not skip this. Order matters:
+   ```bash
+   mkdir -p data/review
+   python -m scripts.export_recipe_ingredients_review
+   python -m scripts.rebuild_ingredient_quantities
+   python -m scripts.import_recipe_ingredients_review data/review/recipe_ingredients_review.csv --skip-backup  # type APPLY
+   python -m scripts.merge_duplicate_ingredients --write        # type Y
+   python -m scripts.correct_dish_data --write
+   python -m scripts.recalculate_recipe_nutrition
+   python -m scripts.compute_dish_micronutrients --write
+   python -m scripts.derive_recipe_tags                         # these two always run as a pair:
+   python -m scripts.derive_medical_tags --write                # the second restores the nutrient-based tags
+   ```
+   On a database that already has the August fixes, run only from `correct_dish_data` on.
+5. Seed your own accounts (plain inserts, no API):
    ```bash
    python -m scripts.seed_admin
    python -m scripts.seed_test_doctor
    python -m scripts.seed_test_patients
    ```
-5. Run the backend:
+6. Run the backend:
    ```bash
    python -m uvicorn app.main:app --port 8001 --host 0.0.0.0
    ```
