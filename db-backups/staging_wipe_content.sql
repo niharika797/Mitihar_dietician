@@ -10,6 +10,9 @@
 -- guard tables are empty on staging; the guard is here so this stays safe if
 -- re-run later when they aren't.
 
+\set ON_ERROR_STOP on
+BEGIN;
+
 DO $$
 DECLARE
     t   text;
@@ -18,7 +21,7 @@ BEGIN
     FOREACH t IN ARRAY ARRAY[
         'weekly_combos', 'recommendations', 'patient_meal_choices',
         'patient_dish_preferences', 'meal_logs', 'meal_ratings',
-        'doctor_meal_overrides'
+        'doctor_meal_overrides', 'patient_pantry', 'patient_meal_choice_dishes'
     ] LOOP
         IF to_regclass('public.' || t) IS NULL THEN
             RAISE NOTICE 'guard %: table does not exist, skipping', t;
@@ -38,3 +41,5 @@ END $$;
 DELETE FROM recipe_ingredients;
 DELETE FROM food_items;
 DELETE FROM ingredients;
+
+COMMIT;

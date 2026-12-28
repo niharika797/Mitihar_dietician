@@ -30,11 +30,9 @@ from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.models.db_models import FoodItem
+from scripts._guard import write_mode
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql+psycopg2://admin:mityahar_dev@localhost:5432/mityahar_db"
-)
+DATABASE_URL = os.environ["DATABASE_URL"]
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 log = logging.getLogger(__name__)
@@ -98,7 +96,8 @@ def youtube_link(clean: str) -> str:
 
 
 def main():
-    engine  = create_engine(DATABASE_URL)
+    write = write_mode()
+    engine  = create_engine(DATABASE_URL.replace("+asyncpg", "+psycopg2"))
     Session = sessionmaker(bind=engine)
     session = Session()
 
@@ -139,8 +138,11 @@ def main():
             continue
 
     try:
-        session.commit()
-        log.info("All changes committed.")
+        if write:
+            session.commit()
+            log.info("All changes committed.")
+        else:
+            session.rollback()
     except Exception as e:
         session.rollback()
         log.error(f"Commit failed: {e}")

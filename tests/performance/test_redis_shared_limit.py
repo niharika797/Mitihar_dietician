@@ -64,7 +64,7 @@ def run() -> bool:
                 return False
             print(f"  req {i}: {status}")
 
-    print(f"\nCounter should now be 5 in Redis.")
+    print("\nCounter should now be 5 in Redis.")
     print("Instance B (8002): sending up to 7 more requests (expect 429 at #11 total)...\n")
 
     first_429_at = None
@@ -82,14 +82,14 @@ def run() -> bool:
 
     print()
     if first_429_at is not None and first_429_at <= 11:
-        print(f"RESULT: PASS — Redis sharing confirmed")
+        print("RESULT: PASS — Redis sharing confirmed")
         print(f"  429 fired at total request #{first_429_at} (limit is 10/minute, shared across both instances).")
-        print(f"  Both uvicorn instances share the same Redis rate limit counter.")
+        print("  Both uvicorn instances share the same Redis rate limit counter.")
         return True
     elif first_429_at is not None:
         print(f"RESULT: PARTIAL — 429 fired at request #{first_429_at}.")
         print(f"  Expected at ≤11, got at {first_429_at}. Redis may be shared but count is off.")
-        print(f"  Check if previous requests within this minute window filled part of the bucket.")
+        print("  Check if previous requests within this minute window filled part of the bucket.")
         return True
     else:
         print("RESULT: FAIL — instances not sharing state")

@@ -10,6 +10,7 @@ Ingredient-habit learning (design: docs/superpowers/specs/2026-10-28-ingredient-
 """
 import math
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from sqlalchemy import select, or_, func
@@ -120,7 +121,7 @@ _NUTRIENTS = (  # summary key, Ingredient column
 )
 
 
-async def build_ingredient_intake(db: AsyncSession, choices: list) -> dict:
+async def build_ingredient_intake(db: AsyncSession, choices: Sequence) -> dict:
     """Per-ingredient intake for the week's confirmed choices. Staples skipped."""
     if not choices:
         return {"ingredient_intake": {}, "nutrient_totals": {}, "nutrient_data_missing": 0}

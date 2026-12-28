@@ -97,7 +97,7 @@ def build_changeset(rows: list[dict]) -> list[dict]:
         try:
             new_val = float(corrected)
         except ValueError:
-            raise ValueError(f"ri_id={ri_id}: quantity_g_corrected='{corrected}' is not a number")
+            raise ValueError(f"ri_id={ri_id}: quantity_g_corrected='{corrected}' is not a number") from None
         old_val = float(r["quantity_g"])
         if new_val == old_val:
             continue
@@ -150,7 +150,7 @@ def apply_changes(changes: list[dict]) -> None:
             if result.rowcount != 1:
                 raise RuntimeError(f"ri_id={c['ri_id']} matched {result.rowcount} rows, expected 1 -- aborting transaction")
     print(f"\nApplied {len(changes)} update(s) to recipe_ingredients.")
-    print("Next: python -m scripts.recalculate_recipe_nutrition")
+    print("Next: python -m scripts.recalculate_recipe_nutrition --write")
 
 
 def main():

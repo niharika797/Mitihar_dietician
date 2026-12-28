@@ -3,9 +3,10 @@ import hmac
 import logging
 import os
 from datetime import datetime, timezone, timedelta
+from typing import cast
 
 from fastapi import APIRouter, Header, HTTPException
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import CursorResult, delete, func, or_, select, update
 
 from ..core.clock import local_today
 from ..core.config import settings
@@ -92,7 +93,7 @@ async def flag_expiring_patients(x_cron_secret: str | None = Header(default=None
         except Exception as exc:
             await session.rollback()
             _log.error("[cron] flag_expiring_patients failed: %s", exc, exc_info=True)
-            raise HTTPException(status_code=500, detail="Cron job failed")
+            raise HTTPException(status_code=500, detail="Cron job failed") from exc
 
 
 # dead-code-scan: external-trigger — invoked by Cloud Scheduler, not by any
@@ -129,7 +130,7 @@ async def deactivate_expired_patients(x_cron_secret: str | None = Header(default
         except Exception as exc:
             await session.rollback()
             _log.error("[cron] deactivate_expired_patients failed: %s", exc, exc_info=True)
-            raise HTTPException(status_code=500, detail="Cron job failed")
+            raise HTTPException(status_code=500, detail="Cron job failed") from exc
 
 
 # dead-code-scan: external-trigger — invoked by Cloud Scheduler, not by any
@@ -173,7 +174,7 @@ async def complete_expired_plans_endpoint(x_cron_secret: str | None = Header(def
             return {"week": str(last_monday), "processed": ok, "failed": failed}
         except Exception as exc:
             _log.error("[cron] complete_expired_plans: outer failure: %s", exc, exc_info=True)
-            raise HTTPException(status_code=500, detail="Cron job failed")
+            raise HTTPException(status_code=500, detail="Cron job failed") from exc
 
 
 # dead-code-scan: external-trigger — invoked by Cloud Scheduler. Job definition: infra/cloud_scheduler_jobs.sh
@@ -193,7 +194,8 @@ async def prune_old_combos(x_cron_secret: str | None = Header(default=None)):
                 Recommendation.week_start_date < cutoff,
                 Recommendation.is_active == False,  # noqa: E712
             )
-            result = await session.execute(delete(WeeklyCombo).where(WeeklyCombo.recommendation_id.in_(old_recs)))
+            result = cast(CursorResult, await session.execute(
+                delete(WeeklyCombo).where(WeeklyCombo.recommendation_id.in_(old_recs))))
             tokens_deleted = await delete_expired_refresh_tokens(session)
             await session.commit()
             _log.info(
@@ -204,4 +206,4 @@ async def prune_old_combos(x_cron_secret: str | None = Header(default=None)):
         except Exception as exc:
             await session.rollback()
             _log.error("[cron] prune_old_combos failed: %s", exc, exc_info=True)
-            raise HTTPException(status_code=500, detail="Cron job failed")
+            raise HTTPException(status_code=500, detail="Cron job failed") from exc

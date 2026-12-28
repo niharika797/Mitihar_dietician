@@ -61,6 +61,6 @@ async def generate_diet_plan(
     try:
         plan = await diet_plan_service.create_plan(build_user_data(current_user), session)
     except PlanGenerationError:
-        raise HTTPException(status_code=503, detail="Plan generation failed, please try again")
+        raise HTTPException(status_code=503, detail="Plan generation failed, please try again") from None
     # The doctor hasn't approved it yet, so only say that it exists. GET /meal-plan/week shows it once approved.
     return DietPlan(user_id=plan.user_id, created_at=plan.created_at, version=plan.version, generation_version=2)

@@ -9,7 +9,7 @@ NUM_RE  = re.compile(r'\b\d+\.\d+\b')        # decimal numbers like "365.2"
 
 with pdfplumber.open(PDF) as pdf:
     total = len(pdf.pages)
-    print(f"Scanning pages 50-300 for data tables...")
+    print("Scanning pages 50-300 for data tables...")
 
     hits = []
     for i in range(49, min(300, total)):

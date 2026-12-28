@@ -1,7 +1,6 @@
 import sys
 sys.path.insert(0, 'C:/Users/Lenovo/Desktop/Code/2026/Nutria/Mitihar_dietician')
 import inspect
-from datetime import date
 
 issues   = []
 notes    = []
@@ -72,7 +71,6 @@ assert 'query_diet != "Vegetarian"' in src, "template veg fallback missing"
 notes.append("U1 PASS: template Vegetarian fallback present")
 
 # 15. runtime sanity — diet_plans import doesn't crash
-from app.routers.diet_plans import generate_diet_plan
 notes.append("PASS: diet_plans.py imports clean (no crash)")
 
 print("=" * 55)

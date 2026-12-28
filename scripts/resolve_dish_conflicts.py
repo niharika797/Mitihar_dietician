@@ -137,7 +137,7 @@ def main():
         print(f"  converged -> soft-delete merge:               {len(merges)}")
         print(f"  genuine conflict -> park + DataChangeRequest:  {len(parks)}")
         print()
-        for r, rmac, key, cid, cmac in parks[:40]:
+        for r, rmac, key, cid, _cmac in parks[:40]:
             new_cal = rmac['cal_per_serving'] if rmac else 'un-recomputable'
             print(f"  PARK #{r['id']:>5} '{r['recipe_name']}' [{key[1]}/{key[2]}] "
                   f"stored {r['cal_per_serving']}kcal -> recomputed {new_cal}  (kept canonical #{cid})")

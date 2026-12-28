@@ -86,7 +86,7 @@ async def run() -> None:
 
     # Result
     passed = killed and kill_elapsed is not None and kill_elapsed < 35 and pool_ok
-    print(f"\n--- Summary ---")
+    print("\n--- Summary ---")
     print(f"  Query killed by timeout:       {'YES' if killed else 'NO'}")
     print(f"  Time to kill:                  {kill_elapsed}s  (should be ~30s, < 35s)")
     print(f"  Connection pool still healthy: {'YES' if pool_ok else 'NO'}")

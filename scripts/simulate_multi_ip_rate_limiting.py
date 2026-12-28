@@ -90,7 +90,7 @@ async def run_lockout_check(base_url: str) -> bool:
             tag = "429 BLOCKED [PASS]" if r.status == 429 else f"{r.status}"
             print(f"  [{i:>2}] {r.xff}  ->  {tag}  ({r.elapsed_ms:.0f}ms)")
 
-    non_429 = [r for r in results if r.status != 429]
+    [r for r in results if r.status != 429]
     blocked = [r for r in results if r.status == 429]
 
     first_block_idx = blocked[0].index if blocked else None

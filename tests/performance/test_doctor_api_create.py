@@ -53,7 +53,7 @@ async def get_admin_token(client: httpx.AsyncClient) -> str:
         print(f"[FAIL] Admin login: {r.status_code} {r.text}")
         sys.exit(1)
     token = r.json()["access_token"]
-    print(f"[OK]   Admin login - token obtained")
+    print("[OK]   Admin login - token obtained")
     return token
 
 

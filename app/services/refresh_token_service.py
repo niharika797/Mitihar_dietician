@@ -12,9 +12,9 @@ import hashlib
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Optional, cast
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import CursorResult, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -98,7 +98,7 @@ async def revoke_family_of(session: AsyncSession, jti: str) -> None:
 async def delete_expired(session: AsyncSession) -> int:
     """Delete records that expired more than a day ago. Caller commits."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=1)
-    result = await session.execute(delete(RefreshToken).where(RefreshToken.expires_at < cutoff))
+    result = cast(CursorResult, await session.execute(delete(RefreshToken).where(RefreshToken.expires_at < cutoff)))
     return result.rowcount or 0
 
 

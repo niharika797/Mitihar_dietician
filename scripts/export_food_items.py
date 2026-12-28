@@ -55,7 +55,7 @@ def main():
     white_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
     hyperlink_font = Font(color="0563C1", underline="single")
 
-    for col_idx, cell in enumerate(ws[1], 1):
+    for cell in ws[1]:
         cell.font = bold_font
         cell.fill = light_blue_fill
 

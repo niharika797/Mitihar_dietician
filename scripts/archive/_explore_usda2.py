@@ -114,7 +114,7 @@ for r in our_rows:
     unmatched.append(our_name)
 
 rate = len(matched) / len(our_rows) * 100
-print(f"\n=== Match results ===")
+print("\n=== Match results ===")
 print(f"Matched  : {len(matched)} / {len(our_rows)} ({rate:.1f}%)")
 print(f"Unmatched: {len(unmatched)}")
 
@@ -128,7 +128,7 @@ for m in matched[:40]:
     macros = m[3]
     print(f"  [{m[4]}] '{m[1]}' → '{m[2][:45]}' | cal={macros.get('cal',0):.0f} pro={macros.get('pro',0):.1f}g")
 
-print(f"\nFirst 20 unmatched:")
+print("\nFirst 20 unmatched:")
 for name in unmatched[:20]:
     print(f"  {name}")
 

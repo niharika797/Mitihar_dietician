@@ -1,5 +1,4 @@
 import json
-import sys
 
 with open("meal_recommendation_output.json", "r") as f:
     plan = json.load(f)

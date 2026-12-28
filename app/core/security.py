@@ -7,11 +7,11 @@ Exports:
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt
+import jwt
 from sqlalchemy.ext.asyncio import AsyncSession
 import bcrypt
 
@@ -115,12 +115,12 @@ def _decode_jwt(token: str) -> dict:
                 headers={"WWW-Authenticate": "Bearer"},
             )
         return payload
-    except JWTError:
+    except jwt.PyJWTError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
-        )
+        ) from None
 
 
 # ---------------------------------------------------------------------------
@@ -140,7 +140,8 @@ async def _load_account(role: str, payload: dict, session: AsyncSession):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"{label} role required")
 
     user_id = payload.get(f"{role}_id")
-    user = await session.get({"patient": Patient, "doctor": Doctor, "admin": Admin}[role], user_id) if user_id else None
+    models: dict[str, Any] = {"patient": Patient, "doctor": Doctor, "admin": Admin}
+    user = await session.get(models[role], user_id) if user_id else None
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{label} not found")
     if not user.is_active:

@@ -176,7 +176,7 @@ async def edit_meal_log(
             data.model_dump(exclude_unset=True),
         )
     except ValueError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        raise HTTPException(status_code=403, detail=str(e)) from e
 
     if updated is None:
         raise HTTPException(status_code=404, detail="Meal log not found")
@@ -195,7 +195,7 @@ async def remove_meal_log(
     try:
         deleted = await delete_meal_log(session, current_user.id, log_id)
     except ValueError as e:
-        raise HTTPException(status_code=403, detail=str(e))
+        raise HTTPException(status_code=403, detail=str(e)) from e
 
     if not deleted:
         raise HTTPException(status_code=404, detail="Meal log not found")

@@ -27,6 +27,10 @@ COPY alembic/ ./alembic/
 COPY alembic.ini .
 COPY scripts/ ./scripts/
 
+# Nothing here needs root
+RUN useradd --no-create-home --uid 10001 app
+USER app
+
 # Cloud Run injects $PORT at runtime — container MUST listen on it.
 # exec replaces the shell so uvicorn is PID 1 and receives SIGTERM directly.
 # No --reload (dev-only flag).

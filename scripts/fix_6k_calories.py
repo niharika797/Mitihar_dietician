@@ -43,6 +43,7 @@ from sqlalchemy.orm import sessionmaker
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.models.db_models import FoodItem
+from scripts._guard import write_mode
 
 # ── Config ────────────────────────────────────────────────────────────────────
 from dotenv import load_dotenv
@@ -307,6 +308,7 @@ def main():
     log.info(f"CSV index built: {len(csv_lookup)} recipes")
 
     # ── Step 2: Load all 6k_dataset rows from DB ──────────────────────────────
+    write = write_mode()
     engine  = create_engine(DATABASE_URL)
     Session = sessionmaker(bind=engine)
     session = Session()
@@ -399,11 +401,13 @@ def main():
 
         # Batch commit every COMMIT_BATCH rows
         if (i + 1) % COMMIT_BATCH == 0:
-            session.commit()
+            if write:
+                session.commit()
             log.info(f"  Progress {i+1}/{len(rows)} | updated={updated} deleted={deleted+low_conf} skipped={already_ok}")
 
-    # Final commit for remainder
-    session.commit()
+    # Final commit for remainder; closing without it drops the changes
+    if write:
+        session.commit()
     session.close()
 
     total = len(rows)

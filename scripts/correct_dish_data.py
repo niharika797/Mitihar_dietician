@@ -237,7 +237,7 @@ def main() -> None:
             print(f"  {n:>5}  {reason}")
         if write:
             conn.commit()
-            print("Written. Next: recalculate_recipe_nutrition (see db-backups/RESTORE.md).")
+            print("Written. Next: recalculate_recipe_nutrition --write (see db-backups/RESTORE.md).")
         else:
             conn.rollback()
             print("Dry run, nothing written. Add --write to apply.")

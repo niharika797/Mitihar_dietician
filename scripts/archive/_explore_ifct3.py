@@ -43,17 +43,17 @@ with pdfplumber.open(PDF) as pdf:
 
     print(f"\nData page range  : {data_page_range[0]} – {data_page_range[1]}")
     print(f"Total food entries: {len(all_entries)}")
-    print(f"\nCategory breakdown:")
+    print("\nCategory breakdown:")
     for cat, cnt in sorted(category_codes.items()):
         print(f"  {cat}: {cnt} foods")
 
-    print(f"\nSample entries (first 10):")
+    print("\nSample entries (first 10):")
     for e in all_entries[:10]:
         kcal = e["energy_kj"] / 4.184
         print(f"  [{e['code']}] {e['name'][:50]}")
         print(f"    kcal={kcal:.0f} pro={e['protein']}g fat={e['fat']}g carb={e['carbs']}g fib={e['fiber']}g")
 
-    print(f"\nSample O/P category (spices/oils):")
+    print("\nSample O/P category (spices/oils):")
     for e in all_entries:
         if e["code"][0] in ("O", "P"):
             kcal = e["energy_kj"] / 4.184

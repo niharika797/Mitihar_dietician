@@ -1,9 +1,8 @@
-import pytest
 from app.services.meal_generator.meal_generator import MealGenerator, MealPlanTargets, meal_generator
 
 def test_meal_generator_singleton():
     instance1 = meal_generator
-    instance2 = MealGenerator()
+    MealGenerator()
     # verify singleton instance
     assert instance1 is meal_generator
     assert isinstance(instance1, MealGenerator)

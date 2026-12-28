@@ -35,7 +35,7 @@ if not exist "venv\" (
 
 echo [INFO] Activating virtual environment and installing dependencies...
 call venv\Scripts\activate.bat
-pip install -r requirements.txt
+pip install -r requirements.lock -r requirements-dev.lock
 
 :: Setup Environment Variables
 if not exist ".env" (
@@ -56,14 +56,8 @@ timeout /t 5 /nobreak >nul
 echo [INFO] Running Alembic migrations to create tables...
 alembic upgrade head
 
-:: Seed Database
-echo [INFO] Running database seeders...
-echo Seeding Food Items...
-python scripts\seed_food_items.py
-echo Seeding Meal Templates...
-python scripts\seed_meal_templates.py
-echo Seeding 6k Recipes...
-python scripts\seed_6k_recipes.py
+:: Food and recipe data comes from the dump, not from the old seed scripts
+echo [INFO] Next: restore the food data and create the accounts. See db-backups\RESTORE.md
 
 echo ==============================================
 echo Setup Complete!

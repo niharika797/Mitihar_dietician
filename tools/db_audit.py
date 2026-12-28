@@ -20,7 +20,7 @@ async def audit_db():
             report += "*Collection is empty*\n"
         report += "\n"
         
-    with open("db_audit_temp.md", "w") as f:
+    with open("db_audit_temp.md", "w") as f:  # noqa: ASYNC230 -- one-shot script
         f.write(report)
         
     client.close()

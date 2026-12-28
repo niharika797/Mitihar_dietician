@@ -76,7 +76,7 @@ async def run() -> None:
 
     # Verify server is up
     try:
-        httpx.get(f"{BASE_URL}/health", timeout=5)
+        httpx.get(f"{BASE_URL}/health", timeout=5)  # noqa: ASYNC210 -- nothing else is running yet
     except Exception as e:
         print(f"[ERROR] Server not reachable: {e}")
         sys.exit(1)
@@ -100,7 +100,7 @@ async def run() -> None:
     rate_limited = len(by_status.get(429, []))
     errors = len(by_status.get("ERROR", []))
 
-    print(f"\nSummary:")
+    print("\nSummary:")
     print(f"  Created (201/200): {created}   <- must be exactly 1")
     print(f"  Conflict (409):    {conflicts}  <- DB UNIQUE constraint fired")
     print(f"  Rate limited (429): {rate_limited}")
@@ -118,9 +118,9 @@ async def run() -> None:
             print(f"  {rate_limited} rate-limited — is TRUSTED_PROXY_CIDR=127.0.0.1 in .env?")
 
     # DB UNIQUE constraint evidence line for the report
-    print(f"\nDB constraint evidence: patients.email has sa.UniqueConstraint('email')")
-    print(f"  Source: alembic/versions/4e5124b3e103_add_all_user_tables.py line 80")
-    print(f"IntegrityError handler: auth.py:175 -> 409 'Email already registered'")
+    print("\nDB constraint evidence: patients.email has sa.UniqueConstraint('email')")
+    print("  Source: alembic/versions/4e5124b3e103_add_all_user_tables.py line 80")
+    print("IntegrityError handler: auth.py:175 -> 409 'Email already registered'")
 
 
 if __name__ == "__main__":

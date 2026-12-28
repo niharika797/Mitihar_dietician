@@ -238,11 +238,11 @@ async def _compute(db: AsyncSession, patient_id: int, week_start: "date | None")
             )
             offered = [(r.food_item_id, int(r.times_offered)) for r in offered_result.all() if r.food_item_id is not None]
             missing = [fid for fid, _ in offered if fid not in dish_freq]
-            names = {}
+            names: dict[int, str] = {}
             if missing:
-                names = dict((await db.execute(
+                names = {r.id: r.recipe_name for r in await db.execute(
                     select(FoodItem.id, FoodItem.recipe_name).where(FoodItem.id.in_(missing))
-                )).all())
+                )}
             for fid, times_offered in offered:
                 if fid not in dish_freq:
                     dish_freq[fid] = {
@@ -261,9 +261,9 @@ async def _compute(db: AsyncSession, patient_id: int, week_start: "date | None")
     combo_ids = {getattr(c, "weekly_combo_id", None) for c in choices} - {None}
     if combo_ids:
         try:
-            combo_dishes_by_id = dict((await db.execute(
+            combo_dishes_by_id = {r.id: r.dishes for r in await db.execute(
                 select(WeeklyCombo.id, WeeklyCombo.dishes).where(WeeklyCombo.id.in_(combo_ids))
-            )).all())
+            )}
             for c in choices:
                 bowl = getattr(c, "bowl_size", None)
                 combo_id = getattr(c, "weekly_combo_id", None)

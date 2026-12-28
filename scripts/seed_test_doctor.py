@@ -7,9 +7,9 @@ Credentials are read from environment variables so they are never
 hardcoded in source. Set them in your .env file:
 
   TEST_DOCTOR_EMAIL=dr.ashok.mehta@mitihar.test
-  TEST_DOCTOR_PASSWORD=DoctorTest@2026
+  TEST_DOCTOR_PASSWORD=<choose one>
   TEST_ADMIN_EMAIL=admin@mitihar.test
-  TEST_ADMIN_PASSWORD=Admin@2026
+  TEST_ADMIN_PASSWORD=<choose one>
 
 Run from project root:
     python -m scripts.seed_test_doctor
@@ -29,12 +29,13 @@ from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
 from app.core.security import get_password_hash
+from scripts._guard import local_only
 from app.models.db_models import Doctor, Admin, SubscriptionCode
 
 
 DOCTOR = {
     "email":            os.getenv("TEST_DOCTOR_EMAIL",    "dr.ashok.mehta@mitihar.test"),
-    "password":         os.getenv("TEST_DOCTOR_PASSWORD", "DoctorTest@2026"),
+    "password":         os.environ["TEST_DOCTOR_PASSWORD"],
     "name":            "Dr. Ashok Mehta",
     "phone":           "+91-98200-12345",
     "specialization":  "Dietician & Nutritionist",
@@ -53,7 +54,7 @@ DOCTOR = {
 
 ADMIN = {
     "email":    os.getenv("TEST_ADMIN_EMAIL",    "admin@mitihar.test"),
-    "password": os.getenv("TEST_ADMIN_PASSWORD", "Admin@2026"),
+    "password": os.environ["TEST_ADMIN_PASSWORD"],
     "name":     "Mitihar Admin",
 }
 
@@ -68,6 +69,7 @@ CODES = [
 
 
 async def seed():
+    local_only()
     async with AsyncSessionLocal() as session:
         async with session.begin():
             # ── 1. Upsert Admin ────────────────────────────────────────────

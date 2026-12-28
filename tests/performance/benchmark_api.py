@@ -20,7 +20,6 @@ Note on "Generate plan" endpoint:
 
 import json
 import os
-import statistics
 import sys
 import time
 from pathlib import Path

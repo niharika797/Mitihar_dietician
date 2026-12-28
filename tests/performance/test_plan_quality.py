@@ -37,7 +37,8 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 from sqlalchemy import select, text
 
 from app.core.database import AsyncSessionLocal
-from app.models.db_models import Patient, WeeklyCombo
+from app.models.db_models import Patient, Recommendation, WeeklyCombo
+from app.services.dish_safety import dish_conflicts
 
 BASE_URL = "http://127.0.0.1:8001"
 MANIFEST_PATH = Path(__file__).parent / "test_manifest.json"
@@ -162,7 +163,7 @@ async def _check_avoid_tags(patient_id: int, condition: str) -> tuple[bool, list
         rows = await session.execute(
             text("""
                 SELECT DISTINCT
-                    dish->>'name' AS name,
+                    dish->>'recipe_name' AS name,
                     fi.avoid_tags::text,
                     wc.meal_type,
                     wc.combo_index
@@ -187,6 +188,19 @@ async def _check_avoid_tags(patient_id: int, condition: str) -> tuple[bool, list
                 violations.append(f"{name} ({meal_type} combo#{combo_index}): {bad}")
 
     return len(violations) == 0, violations
+
+
+async def _check_allergies(patient_id: int) -> list[str]:
+    """Dishes in the patient's active plan that the app's own allergy, diet and condition rules forbid."""
+    async with AsyncSessionLocal() as session:
+        patient = await session.get(Patient, patient_id)
+        combos = (await session.execute(
+            select(WeeklyCombo.dishes).join(Recommendation, Recommendation.id == WeeklyCombo.recommendation_id)
+            .where(Recommendation.patient_id == patient_id, Recommendation.is_active.is_(True))
+        )).scalars()
+        dishes = [d for combo in combos for d in combo]
+        conflicts = await dish_conflicts(session, patient, dishes)
+    return sorted({f"{d.get('recipe_name')}: {c}" for d, c in zip(dishes, conflicts, strict=True) if c})
 
 
 async def _check_combo_count(patient_id: int) -> tuple[bool, int]:
@@ -251,7 +265,8 @@ async def _check_patient(
     result["combo_ok"] = ok_count
 
     ok_tags, violations = await _check_avoid_tags(pid, condition)
-    result["avoid_tags_ok"] = ok_tags
+    violations += await _check_allergies(pid)
+    result["avoid_tags_ok"] = ok_tags and not violations
     result["avoid_violations"] = violations[:3]
 
     result["pass"] = (

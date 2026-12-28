@@ -114,7 +114,7 @@
   **Recommendation:** Option B for the `_deactivate_expired_patients` job (HIGH business risk, wrong to silently miss). Option A is acceptable as a launch-day shortcut if implementation time is constrained, but Option B should be the target state before the first paid subscriber activates.  
   **Decision required from user before GCP deploy.**
 
-- [ ] **[HIGH] No staging environment** — all testing has been local Docker; deploying directly to production with no staging rehearsal. Any configuration error (wrong DB URL, bad CORS, missing env var) surfaces live.
+- [x] **Staging environment exists since July 2026 (see CLAUDE.md, "Staging")** — was: all testing has been local Docker; deploying directly to production with no staging rehearsal. Any configuration error (wrong DB URL, bad CORS, missing env var) surfaces live.
 
 - [x] CORS_ORIGINS production value — set to `https://mitihar-46a17.web.app,https://mitihar-46a17.firebaseapp.com` in `deploy-env-reference.txt` (both Firebase hosting domains). `config.py:assemble_cors_origins` splits on comma → `List[str]`. Verified Jul 3.
 

@@ -37,7 +37,7 @@ for n in nutrients:
         print(f"  {MACRO_IDS[nut_id]}: {n.get('amount')}")
 
 # Sample food names
-print(f"\nFirst 20 food descriptions:")
+print("\nFirst 20 food descriptions:")
 for food in foods[:20]:
     print(f"  {food['description']}")
 

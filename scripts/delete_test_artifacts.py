@@ -33,7 +33,8 @@ engine = create_engine(DATABASE_URL)
 TEST_ARTIFACT_IDS = list(range(3697, 3718))  # 3697..3717 inclusive, 21 ids
 
 # Every table with a FK to food_items.id (app/models/db_models.py) that is
-# NOT already ON DELETE CASCADE. These are checked so the script fails loudly
+# NOT already ON DELETE CASCADE, plus the cascading ones that hold patients' own
+# choices. These are checked so the script fails loudly
 # if new data has appeared instead of silently violating a constraint.
 BLOCKING_CHECKS = [
     ("meal_logs", "food_id"),
@@ -41,6 +42,8 @@ BLOCKING_CHECKS = [
     ("doctor_meal_overrides", "chosen_food_id"),
     ("meal_ratings", "food_item_id"),
     ("patient_meal_choice_dishes", "food_item_id"),
+    ("patient_dish_preferences", "food_item_id"),
+    ("patient_meal_choices", "food_item_id"),
 ]
 
 
@@ -86,14 +89,14 @@ def main() -> None:
             ), {"ids": TEST_ARTIFACT_IDS}).scalar()
             if n:
                 blocked = True
-                print(f"  BLOCKED: {table}.{col} has {n} referencing row(s) — delete will fail on FK constraint")
+                print(f"  BLOCKED: {table}.{col} has {n} referencing row(s) — delete would fail or remove them too")
 
     if len(rows) != 21:
         print(f"\nExpected exactly 21 rows, found {len(rows)}. Aborting — verify the id range before proceeding.")
         return
 
     if blocked:
-        print("\nReferencing rows found in a non-CASCADE table. Not safe to delete as-is. Aborting.")
+        print("\nOther rows still refer to these dishes. Not safe to delete as-is. Aborting.")
         return
 
     if not args.write:

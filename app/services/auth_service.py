@@ -3,6 +3,7 @@ import asyncio
 import logging
 import math
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import case, or_, select, update
@@ -16,7 +17,7 @@ from .mfa_service import matching_step
 
 logger = logging.getLogger(__name__)
 
-ACCOUNT_MODELS = {"patient": Patient, "doctor": Doctor, "admin": Admin}
+ACCOUNT_MODELS: dict[str, Any] = {"patient": Patient, "doctor": Doctor, "admin": Admin}
 MAX_FAILURES = 10
 LOCK_TIME = timedelta(minutes=15)
 # Checked when the email is unknown, so the answer takes as long as for a real account.

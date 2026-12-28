@@ -455,7 +455,7 @@ async def generate_codes(
 
     for _ in range(body.count):
         # Collision-safe: retry on duplicate
-        for attempt in range(10):
+        for _attempt in range(10):
             candidate = _generate_code()
             exists = await session.execute(
                 select(SubscriptionCode.id).where(SubscriptionCode.code == candidate)
@@ -1473,9 +1473,9 @@ Required format:
             resp = await client.post(url, json=payload, headers={"x-goog-api-key": api_key})
             resp.raise_for_status()
         except httpx.HTTPStatusError as e:
-            raise HTTPException(status_code=502, detail=f"Gemini API error: {e.response.status_code}")
+            raise HTTPException(status_code=502, detail=f"Gemini API error: {e.response.status_code}") from e
         except httpx.RequestError:
-            raise HTTPException(status_code=502, detail="Could not reach Gemini API")
+            raise HTTPException(status_code=502, detail="Could not reach Gemini API") from None
 
     import json as _json
     try:
@@ -1483,7 +1483,7 @@ Required format:
         clean = raw_text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         nutrition = _json.loads(clean)
     except (KeyError, _json.JSONDecodeError) as e:
-        raise HTTPException(status_code=502, detail="The AI answer could not be read. Please try again.")
+        raise HTTPException(status_code=502, detail="The AI answer could not be read. Please try again.") from e
 
     return {"ai_estimated": True, "source": "gemini", **nutrition}
 

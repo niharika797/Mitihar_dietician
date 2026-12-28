@@ -5,7 +5,7 @@ account already exists with a different password, the password is RESET to TEST_
 Point TEST_ADMIN_EMAIL at a dedicated test admin, not at an admin you use for real.
 
 LOCAL DEV ONLY: refuses to run unless DATABASE_URL points at localhost / 127.0.0.1.
-Test-only credentials, overridable via TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD.
+Credentials come from TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD.
 
 Usage:  python -m scripts.seed_test_accounts
 """
@@ -18,7 +18,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 TEST_ADMIN_EMAIL = os.getenv("TEST_ADMIN_EMAIL", "autotest.admin@mityahar.test")
-TEST_ADMIN_PASSWORD = os.getenv("TEST_ADMIN_PASSWORD", "AutoTest@2026-local")
+TEST_ADMIN_PASSWORD = os.environ["TEST_ADMIN_PASSWORD"]
 
 host = urlparse(os.environ.get("DATABASE_URL", "")).hostname
 if host not in ("localhost", "127.0.0.1"):

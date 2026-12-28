@@ -80,7 +80,7 @@ async def run() -> None:
 
     # Confirm server is up
     try:
-        health = httpx.get(f"{BASE_URL}/health", timeout=5)
+        health = httpx.get(f"{BASE_URL}/health", timeout=5)  # noqa: ASYNC210 -- nothing else is running yet
         print(f"Server /health: {health.status_code}")
     except Exception as e:
         print(f"[ERROR] Server not reachable at {BASE_URL}: {e}")

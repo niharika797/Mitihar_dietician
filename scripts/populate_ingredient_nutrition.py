@@ -33,7 +33,7 @@ FIELD_MAP = {
     "potassium_per_100g":     (5, "K",     1),
     "phosphorus_per_100g":    (5, "P",     1),
     "zinc_per_100g":          (5, "ZN",    1),
-    "free_sugars_per_100g":   (6, "FRSUG", 1),
+    # IFCT's FRSUG is the total of the sugars present, not WHO "free sugars", so only this column gets it
     "total_sugars_per_100g":  (6, "FRSUG", 1),
     "saturated_fat_per_100g": (7, "FASAT", 1000),
     "mufa_per_100g":          (7, "FAMS",  1000),
@@ -97,7 +97,7 @@ def main() -> None:
         for u in updates:
             conn.execute(text(f"UPDATE ingredients SET {set_clause} WHERE id = :id"), u)
     print(f"\nWrote micro-nutrients to {len(updates)} ingredients.")
-    print("Next: python -m scripts.recalculate_recipe_nutrition to propagate to food_items.")
+    print("Next: python -m scripts.recalculate_recipe_nutrition --write to propagate to food_items.")
 
 
 if __name__ == "__main__":

@@ -278,7 +278,7 @@ async def main():
             print(f"[ERROR] Admin login failed: {r.status_code} {r.text}")
             sys.exit(1)
         admin_token = r.json()["access_token"]
-        print(f"  [OK] Admin token obtained")
+        print("  [OK] Admin token obtained")
 
     print("\n[1/4] Setting up test doctors via admin API...")
     doctor_map = await _get_or_create_doctors_via_api(base_url, admin_token)

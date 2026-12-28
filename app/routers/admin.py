@@ -55,7 +55,7 @@ async def create_doctor(
     try:
         await session.flush()
     except IntegrityError:
-        raise HTTPException(status_code=409, detail="Email already registered")
+        raise HTTPException(status_code=409, detail="Email already registered") from None
     await log_action(
         session,
         actor_id=admin.id,
@@ -547,7 +547,7 @@ async def approve_food_item(
     except IntegrityError:
         # uq_fi_canonical backstop against a race between the check above and the write.
         await session.rollback()
-        raise HTTPException(status_code=409, detail="Duplicate canonical dish — approval blocked.")
+        raise HTTPException(status_code=409, detail="Duplicate canonical dish — approval blocked.") from None
     await log_action(session, actor_id=admin.id, actor_role="admin",
                      action="approve_food", entity_type="food_item", entity_id=food_id)
     return {"message": f"Food item {food_id} approved", "recipe_name": food.recipe_name}
@@ -1099,7 +1099,7 @@ async def review_data_request(
         try:
             fields = {k: float(v) for k, v in payload.items() if k in _MACRO_FIELDS and v not in (None, "")}
         except (TypeError, ValueError):
-            raise HTTPException(status_code=422, detail="The suggested value is not a number")
+            raise HTTPException(status_code=422, detail="The suggested value is not a number") from None
         if any(not 0 <= v <= 10000 for v in fields.values()) or fields.get("cal_per_serving") == 0:
             raise HTTPException(status_code=422, detail="The suggested value is out of range")
         if req.target_table == "food_items" and fields:

@@ -194,7 +194,7 @@ def main() -> None:
                 conn.execute(text("DELETE FROM ingredients WHERE id = :lid"), {"lid": lid})
 
         print(f"\nRepointed {repointed:,} recipe_ingredients rows; deleted {total_losers} ingredients.")
-        print("Next: python -m scripts.recalculate_recipe_nutrition")
+        print("Next: python -m scripts.recalculate_recipe_nutrition --write")
 
 
 if __name__ == "__main__":

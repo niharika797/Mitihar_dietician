@@ -1,4 +1,4 @@
-"""
+r"""
 seed_admin.py — Creates the initial admin account.
 
 Password is read from ADMIN_SEED_PASSWORD environment variable.

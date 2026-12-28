@@ -3,7 +3,8 @@ Task 5 — Link food_items JSONB ingredients to recipe_ingredients table.
 
 For each food_item with JSONB ingredients, match each ingredient name
 to ingredients table by name_normalized, then insert recipe_ingredients row.
-Runs idempotently (DELETE + INSERT per food_item).
+Dishes that already have ingredient rows are left alone: those were reviewed by hand.
+Trial run by default; --write saves.
 Prints match rate.
 """
 import asyncio
@@ -15,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from sqlalchemy import text
 from app.core.database import AsyncSessionLocal
+from scripts._guard import write_mode
 
 
 def normalize(name: str) -> str:
@@ -22,6 +24,7 @@ def normalize(name: str) -> str:
 
 
 async def main() -> None:
+    write = write_mode()
     async with AsyncSessionLocal() as db:
         # Build name_normalized → id lookup for ingredients
         result = await db.execute(text(
@@ -35,6 +38,7 @@ async def main() -> None:
             SELECT id, jsonb_array_length(ingredients), ingredients
             FROM food_items
             WHERE jsonb_array_length(ingredients) > 0
+              AND NOT EXISTS (SELECT 1 FROM recipe_ingredients ri WHERE ri.food_item_id = food_items.id)
             ORDER BY id
         """))
         food_items = result.fetchall()
@@ -48,11 +52,6 @@ async def main() -> None:
         for food_id, _, ingredients_json in food_items:
             if not ingredients_json:
                 continue
-
-            # Delete existing recipe_ingredients for this food_item (idempotent)
-            await db.execute(text(
-                "DELETE FROM recipe_ingredients WHERE food_item_id = :fid"
-            ), {"fid": food_id})
 
             # Two raw ingredient names can normalize to the same ingredient_id
             # (e.g. "Onion" / "onion "). Sum their quantities into one row --
@@ -85,7 +84,7 @@ async def main() -> None:
                     matched_refs += 1
                 # Commit per food_item -- a bad dish rolls back only its own
                 # rows, not every other dish already processed in this run.
-                await db.commit()
+                await (db.commit() if write else db.rollback())
             except Exception as e:
                 await db.rollback()
                 errors += 1
@@ -99,7 +98,7 @@ async def main() -> None:
 
         # Verify row count
         count = await db.execute(text("SELECT COUNT(*) FROM recipe_ingredients"))
-        print(f"\nrecipe_ingredients rows inserted: {count.scalar()}")
+        print(f"\nrecipe_ingredients rows now: {count.scalar()}")
 
         if unmatched_names:
             print(f"\nSample unmatched names ({min(20, len(unmatched_names))} of {len(unmatched_names)}):")

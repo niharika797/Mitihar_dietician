@@ -15,6 +15,9 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 DATABASE_URL = os.environ["DATABASE_URL"].replace("+asyncpg", "+psycopg2")
+
+from scripts._guard import write_mode
+
 engine = create_engine(DATABASE_URL)
 Session = sessionmaker(bind=engine)
 
@@ -22,6 +25,7 @@ COVERAGE_THRESHOLD = 0.80
 
 
 def recalculate():
+    write = write_mode()
     session = Session()
     try:
         food_item_ids = [row[0] for row in session.execute(
@@ -92,10 +96,12 @@ def recalculate():
                 left_manual += 1
 
             if i % 100 == 0:
-                session.commit()
+                if write:
+                    session.commit()
                 print(f"  [{i}/{total}] updated={updated} manual={left_manual}")
 
-        session.commit()
+        if write:
+            session.commit()
 
         avg_coverage = (sum(coverage_values) / len(coverage_values) * 100) if coverage_values else 0
 

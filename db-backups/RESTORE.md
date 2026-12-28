@@ -43,9 +43,9 @@ fresh schema (which now includes the `uq_fi_canonical` unique index) without col
    python -m scripts.import_recipe_ingredients_review data/review/recipe_ingredients_review.csv --skip-backup  # type APPLY
    python -m scripts.merge_duplicate_ingredients --write        # type Y
    python -m scripts.correct_dish_data --write
-   python -m scripts.recalculate_recipe_nutrition
+   python -m scripts.recalculate_recipe_nutrition --write
    python -m scripts.compute_dish_micronutrients --write
-   python -m scripts.derive_recipe_tags                         # these two always run as a pair:
+   python -m scripts.derive_recipe_tags --write                 # these two always run as a pair:
    python -m scripts.derive_medical_tags --write                # the second restores the nutrient-based tags
    ```
    On a database that already has the August fixes, run only from `correct_dish_data` on.

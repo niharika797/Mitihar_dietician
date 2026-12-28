@@ -19,6 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 
+from scripts._guard import write_mode
+
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 DATABASE_URL = os.environ["DATABASE_URL"].replace("+asyncpg", "+psycopg2")
@@ -37,6 +39,7 @@ BATCH_SIZE = 100
 
 
 def main():
+    write = write_mode()
     engine = create_engine(DATABASE_URL)
     total_staples = 0
     total_recipes = 0
@@ -82,7 +85,8 @@ def main():
             _flush_batch(conn, batch)
             batch.clear()
 
-        conn.commit()
+        if write:
+            conn.commit()
 
     print(f"\nTagged {total_staples} pantry staples across {total_recipes} recipes.")
 

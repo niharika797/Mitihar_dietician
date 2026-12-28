@@ -265,4 +265,4 @@ with engine.begin() as conn:
                "carb": e["carbs"],           "fib": e["fiber"],  "id": our_id})
 
 print(f"Done. {len(clean_matches)} ingredients upgraded to IFCT2017.")
-print("Next: re-run scripts/recalculate_recipe_nutrition.py to propagate to food_items.")
+print("Next: re-run scripts/recalculate_recipe_nutrition.py --write to propagate to food_items.")

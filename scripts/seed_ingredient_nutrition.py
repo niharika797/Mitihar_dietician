@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from sqlalchemy import text
 from app.core.database import AsyncSessionLocal
+from scripts._guard import write_mode
 
 LLAMA_URL = "http://localhost:11434/v1/chat/completions"
 BATCH_SIZE = 20
@@ -67,6 +68,7 @@ async def call_llm(names: list[str]) -> list[dict]:
 
 
 async def main() -> None:
+    write = write_mode()
     async with AsyncSessionLocal() as db:
         # Load all ingredients with NULL nutrition
         result = await db.execute(text("""
@@ -131,7 +133,7 @@ async def main() -> None:
                 matched += 1
                 done += 1
 
-            await db.commit()
+            await (db.commit() if write else db.rollback())
             print(f"  Matched and saved: {matched}/{len(batch)}")
 
             # Brief pause to avoid GPU thermal throttle

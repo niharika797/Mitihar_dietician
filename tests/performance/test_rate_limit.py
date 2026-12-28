@@ -28,7 +28,6 @@ IMPORTANT:
 
 import sys
 import time
-from pathlib import Path
 
 import httpx
 
@@ -85,9 +84,9 @@ def run():
         print("       slowapi default handler should include it — check slowapi version")
 
     # ── Test 3: X-Forwarded-For does NOT bypass rate limiting ───────────────
-    print(f"\n[Test 3] Probing X-Forwarded-For isolation...")
-    print(f"         slowapi uses get_remote_address → request.client.host")
-    print(f"         Expected: spoofed header is IGNORED; request still hits same bucket")
+    print("\n[Test 3] Probing X-Forwarded-For isolation...")
+    print("         slowapi uses get_remote_address → request.client.host")
+    print("         Expected: spoofed header is IGNORED; request still hits same bucket")
 
     # Wait briefly then probe with fake IP — should still get 429 or 401
     # (429 = still rate-limited from same socket; 401 = window reset, header ignored)
@@ -96,24 +95,24 @@ def run():
         r_spoofed = _req(client, extra_headers={"X-Forwarded-For": "10.0.99.99"})
 
     if r_spoofed.status_code == 429:
-        print(f"[PASS] Spoofed IP still gets 429 — X-Forwarded-For is NOT honored (correct)")
-        print(f"       Rate limit keys off raw socket IP only.")
+        print("[PASS] Spoofed IP still gets 429 — X-Forwarded-For is NOT honored (correct)")
+        print("       Rate limit keys off raw socket IP only.")
     elif r_spoofed.status_code == 401:
-        print(f"[INFO] Rate window reset between runs — spoofed request got 401 (not 429)")
-        print(f"       Cannot confirm X-Forwarded-For isolation from this run.")
-        print(f"       Run the test within 1 minute of itself to keep the window active.")
+        print("[INFO] Rate window reset between runs — spoofed request got 401 (not 429)")
+        print("       Cannot confirm X-Forwarded-For isolation from this run.")
+        print("       Run the test within 1 minute of itself to keep the window active.")
     else:
         print(f"[INFO] Spoofed request: {r_spoofed.status_code}")
 
     # ── Summary ──────────────────────────────────────────────────────────────
-    print(f"\n=== Summary ===")
+    print("\n=== Summary ===")
     print(f"  Rate limit fires:    {'YES' if first_429 else 'NO'} (req #{first_429_idx})")
     print(f"  Retry-After header:  {'present' if retry_after else 'missing'}")
-    print(f"  X-Forwarded-For:     NOT honored (get_remote_address uses raw socket IP)")
-    print(f"\nImplication for load testing:")
-    print(f"  All Locust workers from 127.0.0.1 share ONE rate limit bucket.")
-    print(f"  Per-IP isolation can only be verified post-GCP-deployment where")
-    print(f"  the load balancer exposes real client IPs via request.client.host.")
+    print("  X-Forwarded-For:     NOT honored (get_remote_address uses raw socket IP)")
+    print("\nImplication for load testing:")
+    print("  All Locust workers from 127.0.0.1 share ONE rate limit bucket.")
+    print("  Per-IP isolation can only be verified post-GCP-deployment where")
+    print("  the load balancer exposes real client IPs via request.client.host.")
     return True
 
 

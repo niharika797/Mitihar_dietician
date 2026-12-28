@@ -169,7 +169,6 @@ def main():
                 ingredients = parse_ingredients(row.get('INGREDIENT'), row.get('AMOUNT (g)'))
 
                 # Plan types
-                plan_types = ["Healthy", "Diabetic-Friendly", "Gym-Friendly"]
 
                 # Other macros (with defaults)
                 protein = float(row.get('Protein', 0)) if not pd.isna(row.get('Protein')) else 0.0

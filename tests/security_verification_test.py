@@ -34,7 +34,7 @@ ROOT = TARGET
 
 # ── Credentials (must match .env) ─────────────────────────────────────────
 ADMIN_EMAIL    = os.getenv("TEST_ADMIN_EMAIL", "admin@mityahar.com")
-ADMIN_PASSWORD = os.getenv("TEST_ADMIN_PASSWORD") or os.getenv("ADMIN_SEED_PASSWORD", "Mityahar@2026")   # python -m scripts.seed_test_accounts syncs the DB to this
+ADMIN_PASSWORD = os.getenv("TEST_ADMIN_PASSWORD") or os.environ["ADMIN_SEED_PASSWORD"]   # python -m scripts.seed_test_accounts syncs the DB to this
 
 DOCTOR_EMAIL    = "security.test.doctor@mityahar.com"
 DOCTOR_PASSWORD = "DocTest1@2026"
@@ -340,7 +340,7 @@ def test_doctor_auth():
     # Both 423 (account locked) and 429 (rate limited) are valid security responses.
     print(f"  {YELLOW}(Sending 10 bad login attempts to test lockout — takes ~2s){RESET}")
     last_status = 0
-    for i in range(10):
+    for _i in range(10):
         r = post_form(f"{BASE}/auth/doctor/login", DOCTOR_EMAIL, "BadPass999")
         last_status = r.status_code
     check("T1-6: 10 failed doctor logins blocked (401/429)",
@@ -358,7 +358,6 @@ def test_doctor_auth():
 
     # Wait for lockout to expire (15 min in real use — for tests we'll reset via admin)
     # Reset lockout directly via admin override so tests can continue
-    tok = state.get("admin_token", "")
     did = state.get("doctor_id")
     if did:
         # Use subscription override as a proxy — actually we need to reset
@@ -574,7 +573,6 @@ def test_patient_onboarding():
     tok = state.get("patient_token", "")
     adm = state.get("admin_token", "")
     did2 = state.get("doctor2_id")
-    tok2 = state.get("doctor_token", "")
 
     # Generate a fresh code from doctor2 for patient activation
     if did2 and adm:
@@ -686,7 +684,6 @@ def test_patient_onboarding():
 def test_doctor_recipes_and_idor():
     section("9 · Doctor — Recipes + IDOR (T2-1) + Validation (T4-8/9/10/11/12)")
     tok2 = state.get("doctor_token", "")  # doctor2's token
-    adm  = state.get("admin_token", "")
     today_str = str(date.today())
 
     # Browse global recipes
@@ -825,7 +822,6 @@ def test_role_isolation():
     section("10 · Role Isolation + Auth Security")
     pt  = state.get("patient_token", "")
     dt  = state.get("doctor_token", "")
-    at  = state.get("admin_token", "")
 
     # Patient cannot access doctor routes
     r = httpx.get(f"{BASE}/doctor/patients", headers=hdr(pt))
@@ -1200,7 +1196,6 @@ def test_security_audit_regression():
     pt = r.json().get("access_token", state.get("patient_token", "")) if r.status_code == 200 else state.get("patient_token", "")
     dt = state.get("doctor_token", "")
     at = state.get("admin_token", "")
-    pc = dict(r.cookies) if r.status_code == 200 else state.get("patient_cookies", {})
     today_str = str(date.today())
 
     # ── T1-1: Rate limiter warning (can't test Redis directly, verify app starts) ──
@@ -1288,9 +1283,9 @@ def test_security_audit_regression():
     check("T1-6: Account lockout verified live in section 5", True)
 
     print(f"\n  {YELLOW}Manual checks required:{RESET}")
-    print(f"  ⚠  T3-1: Run 'git log --all --full-history -- .env' — ✅ Already done (no commits)")
-    print(f"  ⚠  T1-8: COOKIE_SECURE=False warning — check startup logs if deploying to production")
-    print(f"  ⚠  T1-7: Session invalidation E2E — requires email infra (Phase 7)")
+    print("  ⚠  T3-1: Run 'git log --all --full-history -- .env' — ✅ Already done (no commits)")
+    print("  ⚠  T1-8: COOKIE_SECURE=False warning — check startup logs if deploying to production")
+    print("  ⚠  T1-7: Session invalidation E2E — requires email infra (Phase 7)")
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1329,9 +1324,9 @@ def test_refresh_token_rotation():
 
     # A token from before rotation existed (no jti): accepted once, then tracked
     from datetime import datetime, timedelta, timezone
-    from jose import jwt as jose_jwt
+    import jwt as pyjwt
     now = datetime.now(timezone.utc)
-    legacy = jose_jwt.encode(
+    legacy = pyjwt.encode(
         {"sub": PATIENT_EMAIL, "role": "patient", "patient_id": patient_id, "token_type": "refresh",
          "exp": now + timedelta(days=1), "iat": now, "nbf": now},
         os.environ["SECRET_KEY"], algorithm="HS256")

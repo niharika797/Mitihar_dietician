@@ -25,6 +25,7 @@ load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 from sqlalchemy import select, update as sa_update
 from app.core.database import AsyncSessionLocal
 from app.core.security import get_password_hash, verify_password
+from scripts._guard import local_only
 from app.models.db_models import Doctor, Patient, SubscriptionCode
 
 
@@ -61,6 +62,7 @@ TEST_PATIENTS = [
 
 
 async def seed() -> None:
+    local_only()
     async with AsyncSessionLocal() as session:
         async with session.begin():
             doc_result = await session.execute(

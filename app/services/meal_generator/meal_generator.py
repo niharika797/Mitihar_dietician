@@ -142,7 +142,6 @@ class MealGenerator:
         gender = user_data["gender"]
         activity_level = user_data["activity_level"]
         meal_plan_purchased = user_data.get("health_condition", "Healthy")
-        health_condition = user_data.get("health_condition")
 
         bmi = calculate_bmi(height, weight)
         bmr = calculate_bmr(gender, weight, height, age)

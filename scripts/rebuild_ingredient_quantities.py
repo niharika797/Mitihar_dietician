@@ -122,7 +122,7 @@ def main() -> None:
     stats = defaultdict(int)
 
     # --- Pass 1: piece-weight correction --------------------------------------
-    for ri_id, (fid, name, qty) in ri.items():
+    for ri_id, (_fid, name, qty) in ri.items():
         rule = categorize_ingredient(name)
         new = qty
         if rule is not None and rule.name in PIECE_CATEGORIES and qty > 0:
@@ -138,7 +138,7 @@ def main() -> None:
         corrected[ri_id] = new
 
     # --- Pass 2: clamp to the category max ------------------------------------
-    for ri_id, (fid, name, _) in ri.items():
+    for ri_id, (_fid, name, _) in ri.items():
         rule = categorize_ingredient(name)
         if rule is None:
             continue  # no rule basis -- leave for a human, never auto-set

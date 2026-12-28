@@ -16,7 +16,6 @@ import asyncio
 import httpx
 import os
 import sys
-from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -206,7 +205,7 @@ async def main():
         print("ERROR: CRON_SECRET not set in .env — cannot test authenticated endpoints")
         sys.exit(1)
 
-    print(f"\n=== Cron Idempotency Adversarial Test ===")
+    print("\n=== Cron Idempotency Adversarial Test ===")
     print(f"Target: {BASE}")
     print(f"Secret: {'*' * len(SECRET)}\n")
 

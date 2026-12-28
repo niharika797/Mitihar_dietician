@@ -21,7 +21,7 @@ email-validator==2.3.0
 annotated-types==0.7.0
 
 # Auth & security
-python-jose[cryptography]==3.5.0
+pyjwt==2.15.0
 bcrypt==5.0.0
 
 # Config

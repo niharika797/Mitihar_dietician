@@ -13,7 +13,7 @@ import logging
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from jose import JWTError, jwt
+import jwt
 
 from .config import settings
 
@@ -44,7 +44,7 @@ def _safe_decode(token: str) -> dict | None:
             algorithms=["HS256"],
             options={"verify_exp": True, "verify_iat": True, "verify_nbf": True},
         )
-    except JWTError:
+    except jwt.PyJWTError:
         return None
     if payload.get("sub") is None:
         return None

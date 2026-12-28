@@ -1,5 +1,4 @@
 import httpx
-import json
 import os
 import sys
 from dotenv import load_dotenv
@@ -12,9 +11,9 @@ for _m in ("get", "post", "put", "patch", "delete", "options"):
     setattr(httpx, _m, functools.partial(getattr(httpx, _m), timeout=30.0))   # call sites that pass their own timeout still win
 BASE = os.getenv("TEST_BASE_URL", "http://127.0.0.1:8001") + "/api/v1"
 ADMIN_EMAIL = os.getenv("TEST_ADMIN_EMAIL", "admin@mityahar.com")
-ADMIN_PASSWORD = os.getenv("TEST_ADMIN_PASSWORD") or os.getenv("ADMIN_SEED_PASSWORD", "admin1234")
+ADMIN_PASSWORD = os.getenv("TEST_ADMIN_PASSWORD") or os.environ["ADMIN_SEED_PASSWORD"]
 DOCTOR_EMAIL = os.getenv("TEST_DOCTOR_EMAIL", "dr.ashok.mehta@mitihar.test")
-DOCTOR_PASSWORD = os.getenv("TEST_DOCTOR_PASSWORD", "DoctorTest@2026")
+DOCTOR_PASSWORD = os.environ["TEST_DOCTOR_PASSWORD"]
 PASS = "✅ PASS"
 FAIL = "❌ FAIL"
 results = []
@@ -543,3 +542,4 @@ if failed:
         if not ok:
             print(f"  ❌ {label}")
 print("="*60)
+sys.exit(1 if failed else 0)

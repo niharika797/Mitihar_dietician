@@ -194,7 +194,7 @@ def show(r):
 
 async def run_scale(concurrency: int, token: str, results_store: dict):
     tag = str(concurrency)
-    hdr(f"BASELINE — no chaos", concurrency)
+    hdr("BASELINE — no chaos", concurrency)
     baseline = await run_load(token, duration=20, concurrency=concurrency, label=f"baseline_{tag}")
     show(baseline)
 
@@ -268,7 +268,7 @@ async def run_scale(concurrency: int, token: str, results_store: dict):
     interaction_amplified = combined_cw > redis_cw + 10
     if interaction_amplified:
         print(f"  INTERACTION CONFIRMED: combined fail ({combined_cw:.1f}%) > redis-only ({redis_cw:.1f}%) + 10pp")
-        print(f"  Fail-open under DB-exhausted load amplifies failures — not additive, multiplicative.")
+        print("  Fail-open under DB-exhausted load amplifies failures — not additive, multiplicative.")
     else:
         print(f"  No interaction amplification: combined ({combined_cw:.1f}%) <= redis ({redis_cw:.1f}%) + 10pp")
 

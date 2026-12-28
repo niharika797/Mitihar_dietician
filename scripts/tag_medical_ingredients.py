@@ -228,7 +228,7 @@ async def main() -> None:
     # Step 5: propagate to food_items via derive_recipe_tags.py
     print("\nPropagating to food_items via derive_recipe_tags.py...")
     proc = subprocess.run(  # noqa: ASYNC221 -- one-shot script, blocking subprocess is fine
-        ["python", "-m", "scripts.derive_recipe_tags"],
+        ["python", "-m", "scripts.derive_recipe_tags", "--write"],
         capture_output=True,
         text=True,
         encoding="utf-8"

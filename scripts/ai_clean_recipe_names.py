@@ -420,7 +420,7 @@ Return ONLY the cleaned name, maximum 5 words, nothing else."""
             updated += 1
             tag = "[DRY RUN] " if dry_run else ""
             log.info(f"  {tag}[{i+1}/{len(edge_cases)}] [{km.key_label()}] '{original[:30]}' → '{cleaned}'")
-        except Exception as e:
+        except Exception:
             session.rollback()
             skipped += 1
 

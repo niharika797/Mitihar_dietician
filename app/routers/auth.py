@@ -16,13 +16,13 @@ import asyncio
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 logger = logging.getLogger(__name__)
 from fastapi.security import OAuth2PasswordRequestForm
-from jose import JWTError, jwt
+import jwt
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -82,7 +82,7 @@ def _admin_token_data(admin) -> dict:
     }
 
 
-_ACCOUNTS = {
+_ACCOUNTS: dict[str, tuple[Any, Callable[[Any], dict]]] = {
     "patient": (Patient, _patient_token_data),
     "doctor": (Doctor, _doctor_token_data),
     "admin": (Admin, _admin_token_data),
@@ -151,8 +151,8 @@ def _decode_partial_token(token: str, expected_role: str) -> dict:
             algorithms=["HS256"],
             options={"verify_exp": True, "verify_iat": True, "verify_nbf": True},
         )
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid or expired MFA session token")
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired MFA session token") from None
     if payload.get("role") != expected_role:
         raise HTTPException(status_code=401, detail="Invalid MFA session token role")
     return payload
@@ -203,9 +203,9 @@ async def register(
     try:
         patient_id = await create_patient(session, data=data)
     except IntegrityError:
-        raise HTTPException(status_code=409, detail="Email already registered")
+        raise HTTPException(status_code=409, detail="Email already registered") from None
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
     # Issue email verification token immediately after registration
     await _create_email_verification_token(session, patient_id)
@@ -465,15 +465,14 @@ async def refresh_token(
     # Decode and validate the refresh token
     try:
         payload = jwt.decode(refresh_tok, settings.SECRET_KEY, algorithms=["HS256"])
-        email: str = payload.get("sub")
         role: str = payload.get("role", "patient")
-        if not email:
+        if not payload.get("sub"):
             raise HTTPException(status_code=401, detail="Invalid refresh token")
         # Reject access tokens being used as refresh tokens
         if payload.get("token_type") != "refresh":
             raise HTTPException(status_code=401, detail="Token is not a refresh token")
-    except JWTError:
-        raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid or expired refresh token") from None
 
     # Use up the token first (single use). A token that was already used is caught here, before
     # anything else is looked at: see refresh_token_service.claim().
@@ -482,7 +481,7 @@ async def refresh_token(
         outcome, family = await claim_refresh(session, payload)
     except RefreshRejected as exc:
         logger.warning("refresh_rejected role=%s reason=%s ip=%s", role, exc.reason, client_ip)
-        raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
+        raise HTTPException(status_code=401, detail="Invalid or expired refresh token") from exc
 
     # Who is this? Also re-checks that the account may still sign in.
     if role not in _ACCOUNTS:
@@ -786,7 +785,7 @@ async def logout(
             elif role == "admin":
                 actor_id = payload.get("admin_id")
                 actor_role = "admin"
-        except JWTError:
+        except jwt.PyJWTError:
             pass  # token is malformed — still proceed with cookie deletion
 
     # Fall back to refresh token cookie if access token gave us nothing
@@ -805,7 +804,7 @@ async def logout(
                 elif role == "admin":
                     actor_id = payload.get("admin_id")
                     actor_role = "admin"
-            except JWTError:
+            except jwt.PyJWTError:
                 pass
 
     # ── 1b. Cancel the refresh token that was presented ──────────────────────
@@ -826,7 +825,7 @@ async def logout(
             if rp.get("token_type") == "refresh" and rp.get("jti"):
                 await revoke_family_of(session, rp["jti"])
                 await session.commit()
-        except JWTError:
+        except jwt.PyJWTError:
             pass
 
     # ── 2. Delete the HttpOnly cookie server-side ────────────────────────────

@@ -1,5 +1,5 @@
 """Scan IFCT2017.pdf to find data table structure."""
-import pdfplumber, re
+import pdfplumber
 
 PDF = r"C:\Users\Lenovo\Desktop\Code\2026\Nutria\Mitihar_dietician\IFCT2017.pdf"
 

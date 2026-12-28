@@ -18,7 +18,6 @@ Run order:
 """
 
 import argparse
-import asyncio
 import json
 import subprocess
 import sys

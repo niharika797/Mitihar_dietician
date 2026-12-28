@@ -29,7 +29,7 @@
 - [x] `20/minute` on `/token` and `/doctor/login`
 - [x] Rate limiting on `POST /auth/register`
 - [x] Rate limiting on all 5 progress log POST endpoints
-- [ ] Redis-backed slowapi ← deferred to Phase 7
+- [x] Redis-backed slowapi
 
 ### Dead Code Cleanup
 - [x] All old MongoDB files and dead schemas deleted
@@ -409,10 +409,10 @@
 - [ ] Google Secret Manager — move all `.env` secrets
 - [ ] Cloud Storage bucket for food images
 - [ ] Cloudflare DNS + SSL
-- [ ] Dockerfile for FastAPI backend
-- [ ] GitHub Actions CI/CD
+- [x] Dockerfile for FastAPI backend
+- [x] GitHub Actions CI (checks only; deploys are manual)
 - [ ] Cloud Run — auto-scaling
-- [ ] Redis via Cloud Memorystore (replaces in-memory slowapi)
+- [x] Redis via Cloud Memorystore (replaces in-memory slowapi)
 - [ ] Load test before launch
 - [ ] Google Play Store submission (₹2,088 one-time)
 - [ ] Apple TestFlight + App Store (₹8,267/year)

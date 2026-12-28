@@ -7,7 +7,7 @@ urllib3.disable_warnings()
 
 BASE_URL = "http://localhost:8001/api/v1"
 ADMIN_EMAIL = os.getenv("TEST_ADMIN_EMAIL", "admin@mityahar.com")
-ADMIN_PASSWORD = os.getenv("TEST_ADMIN_PASSWORD", "admin1234")
+ADMIN_PASSWORD = os.environ["TEST_ADMIN_PASSWORD"]
 
 def print_result(step, desc, is_pass, res=None):
     status = "PASS" if is_pass else "FAIL"

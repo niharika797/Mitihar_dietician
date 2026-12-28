@@ -27,7 +27,7 @@ email-validator==2.3.0         # required for pydantic EmailStr fields
 annotated-types==0.7.0
 
 # Auth & security
-python-jose[cryptography]==3.5.0   # JWT encode/decode
+pyjwt==2.15.0                      # JWT encode/decode
 bcrypt==5.0.0                      # password hashing (passlib NOT used — bypassed in security.py)
 
 # Config
@@ -54,9 +54,6 @@ requests==2.33.1
 pandas==3.0.2
 numpy==2.4.4
 openpyxl==3.1.5                # Excel read/write (food data import)
-
-# Testing
-pytest==9.0.3
 
 # ── One-time data-import scripts only (not required to run the server) ────────
 pdfplumber==0.11.9             # scripts/import_ifct.py — IFCT nutrition PDF parsing

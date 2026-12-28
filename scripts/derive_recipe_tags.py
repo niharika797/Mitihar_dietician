@@ -7,7 +7,7 @@ For each food_item that has recipe_ingredients:
   gluten_free (special): only if NO ingredient with avoid_gluten is present at >= 5g
 
 Thresholds are conservative intentionally — tune AVOID_MIN_G / PREFER_FRAC if needed.
-Run is idempotent: clears and rewrites avoid_tags/prefer_tags on every run.
+Rewrites avoid_tags/prefer_tags of every dish that isn't locked. Trial run by default; --write saves.
 """
 import asyncio
 import json
@@ -19,6 +19,7 @@ load_dotenv()
 from sqlalchemy import text
 from app.core.database import AsyncSessionLocal
 from app.services.dish_safety import dish_contents, suggest_allergens
+from scripts._guard import write_mode
 
 # Minimum grams of a triggering ingredient to propagate an avoid_tag to the recipe.
 AVOID_MIN_G: dict[str, float] = {
@@ -106,6 +107,7 @@ def derive_tags(
 
 
 async def main() -> None:
+    write = write_mode()
     async with AsyncSessionLocal() as db:
         print("=== Layer 3 — derive_recipe_tags ===\n")
 
@@ -169,7 +171,8 @@ async def main() -> None:
             text("UPDATE food_items SET avoid_tags=CAST(:avoid AS jsonb), prefer_tags=CAST(:prefer AS jsonb) WHERE id=:id"),
             [{"avoid": a, "prefer": p, "id": fid} for a, p, fid in updates],
         )
-        await db.commit()
+        if write:
+            await db.commit()
 
         # ── Summary ───────────────────────────────────────────────────────────────
         any_tagged = sum(1 for a, p, _ in updates if a != "[]" or p != "[]")

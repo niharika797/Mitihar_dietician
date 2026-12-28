@@ -241,7 +241,7 @@ async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) 
         reset_at = request.app.state.limiter.limiter.get_window_stats(current[0], *current[1])[0]
         seconds = math.ceil(reset_at - time.time())
     except Exception:
-        seconds = exc.limit.limit.get_expiry()  # fall back to the whole window
+        seconds = exc.limit.limit.get_expiry()  # type: ignore[attr-defined]  # fall back to the whole window
     return rate_limited_response(seconds)
 
 
