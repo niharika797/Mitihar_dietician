@@ -240,6 +240,21 @@ def _allergy_conflicts(res: Restrictions, name: str, ingredients: list[str], dec
     return sorted(found)
 
 
+def contains(dish: Mapping[str, Any]) -> list[str] | None:
+    """Allergen groups of one dish_contents() entry, or None when nothing is known about it."""
+    found = set(suggest_allergens(dish["name"], *dish["ingredients"])) | set(dish["declared"] or ())
+    if not found and not dish["ingredients"] and dish["declared"] is None:
+        return None
+    return sorted(found)
+
+
+async def dishes_to_avoid(session: AsyncSession, allergen: str) -> set[int]:
+    """Every live dish a patient with this allergy cannot have, dishes with unknown contents included."""
+    res = restrictions([allergen])
+    return {fid for fid, d in (await dish_contents(session, None)).items()
+            if _allergy_conflicts(res, d["name"], d["ingredients"], d["declared"])}
+
+
 async def unmatched_allergies(session: AsyncSession, patient: Any) -> list[str]:
     """Typed allergies that no dish or ingredient mentions: a food we don't use, or a word we don't understand."""
     typed = {n: rx for n, rx in restrictions(patient.food_allergies).items() if n not in _GROUPS and n not in _SYNONYMS}

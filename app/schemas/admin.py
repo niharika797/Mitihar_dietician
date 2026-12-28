@@ -41,6 +41,7 @@ class DoctorAdminView(BaseModel):
     city: Optional[str]
     is_active: bool
     created_at: datetime
+    patient_count: Optional[int] = None   # set by the doctor list only
     model_config = {"from_attributes": True}
 
 class UpdateDoctorRequest(BaseModel):

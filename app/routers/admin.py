@@ -78,9 +78,10 @@ async def list_doctors(
     session: AsyncSession = Depends(get_db),
 ):
     result = await session.execute(
-        select(Doctor).order_by(Doctor.created_at.desc(), Doctor.id.desc()).limit(limit).offset(offset)
+        select(Doctor, select(func.count(Patient.id)).where(Patient.doctor_id == Doctor.id).scalar_subquery())
+        .order_by(Doctor.created_at.desc(), Doctor.id.desc()).limit(limit).offset(offset)
     )
-    return result.scalars().all()
+    return [DoctorAdminView.model_validate(d).model_copy(update={"patient_count": n}) for d, n in result.all()]
 
 
 # ─── PATCH /api/v1/admin/doctors/{doctor_id} ─────────────────────────────

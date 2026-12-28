@@ -3,7 +3,7 @@ import re
 import secrets
 import string
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
@@ -31,7 +31,10 @@ from ..models.db_models import (
 )
 from ..services.audit_service import log_action
 from ..services.diet_plan_service import DietPlanService, PlanGenerationError, build_user_data
-from ..services.dish_safety import dish_conflicts, label_problem, suggest_allergens, unmatched_allergies, unsafe_for_plan
+from ..services.dish_safety import (
+    contains, dish_conflicts, dish_contents, dishes_to_avoid, label_problem, suggest_allergens, unmatched_allergies,
+    unsafe_for_plan,
+)
 from ..services.dish_service import get_assignable_dish, normalize_dish_name, save_doctor_recipe
 from ..services.weekly_summary_service import compute_weekly_summary
 from ..services.notification_service import notify_weekly_plan_approved, notify_visit_flagged
@@ -42,7 +45,7 @@ from ..schemas.doctor import (
     PatientLogsResponse, PatientProgressResponse,
     ClinicalNoteCreate, ClinicalNoteResponse,
     FoodItemSummary, RecipeCreateRequest, RecipeAssignRequest, DishCheckRequest,
-    DishAction,
+    AllergenGroup, DishAction,
     DoctorDashboardStats,
     PatientVisitResponse, RecordVisitResponse, RenewalApproveResponse,
     BulkRenewalResponse, PendingRenewalItem,
@@ -161,6 +164,20 @@ def _set_combo_dishes(combo: WeeklyCombo, dishes: list[dict]) -> None:
 
 # ─── GET /api/v1/doctor/patients ──────────────────────────────────────────
 
+# The patient's active plan, and the last day they logged food
+_PLAN_STATUS = (
+    select(Recommendation.approval_status)
+    .where(Recommendation.patient_id == Patient.id, Recommendation.is_active.is_(True))
+    .order_by(Recommendation.created_at.desc()).limit(1).correlate(Patient).scalar_subquery()
+)
+_LAST_LOG = select(func.max(MealLog.logged_date)).where(MealLog.patient_id == Patient.id).correlate(Patient).scalar_subquery()
+
+
+def _summary(patient: Patient, plan_status: str | None, last_food_log: date | None) -> PatientSummary:
+    return PatientSummary.model_validate(patient).model_copy(
+        update={"plan_status": plan_status, "last_food_log": last_food_log})
+
+
 @router.get("/patients", response_model=PaginatedPatients)
 @limiter.limit("100/minute")
 async def list_patients(
@@ -168,13 +185,14 @@ async def list_patients(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     search: Optional[str] = Query(default=None, max_length=100),
+    waiting_for: Optional[Literal["plan", "renewal"]] = Query(default=None),
     doctor: Doctor = Depends(get_current_doctor),
     session: AsyncSession = Depends(get_db),
 ):
     did = _doctor_id(request)
     offset = (page - 1) * page_size
 
-    stmt = select(Patient).where(Patient.doctor_id == did)
+    stmt = select(Patient, _PLAN_STATUS, _LAST_LOG).where(Patient.doctor_id == did)
     count_stmt = select(func.count(Patient.id)).where(Patient.doctor_id == did)
 
     if search:
@@ -185,18 +203,21 @@ async def list_patients(
         stmt = stmt.where(search_filter)
         count_stmt = count_stmt.where(search_filter)
 
+    if waiting_for:
+        waiting = _PLAN_STATUS == "draft" if waiting_for == "plan" else Patient.renewal_requested.is_(True)
+        stmt = stmt.where(waiting)
+        count_stmt = count_stmt.where(waiting)
+
     total_result = await session.execute(count_stmt)
     total = total_result.scalar() or 0
 
     result = await session.execute(
-        stmt.order_by(Patient.created_at.desc())
+        stmt.order_by(Patient.created_at.desc(), Patient.id.desc())
         .offset(offset)
         .limit(page_size)
     )
-    patients = list(result.scalars().all())
-    # Patient ORM objects, not PatientSummary -- Pydantic coerces via
-    # from_attributes=True during response serialization; mypy can't see that.
-    return PaginatedPatients(patients=patients, total=total, page=page, page_size=page_size)  # type: ignore[arg-type]
+    patients = [_summary(*row) for row in result.all()]
+    return PaginatedPatients(patients=patients, total=total, page=page, page_size=page_size)
 
 
 # ─── GET /api/v1/doctor/patients/{patient_id} ─────────────────────────────
@@ -209,16 +230,15 @@ async def get_patient(
     session: AsyncSession = Depends(get_db),
 ):
     did = _doctor_id(request)
-    result = await session.execute(
-        select(Patient).where(
+    row = (await session.execute(
+        select(Patient, _PLAN_STATUS, _LAST_LOG).where(
             Patient.id == patient_id,
             Patient.doctor_id == did,
         )
-    )
-    patient = result.scalars().first()
-    if patient is None:
+    )).first()
+    if row is None:
         raise HTTPException(status_code=404, detail="Patient not found")
-    return patient
+    return _summary(*row)
 
 
 # ─── GET /api/v1/doctor/patients/{patient_id}/plan ────────────────────────
@@ -1085,6 +1105,7 @@ async def browse_recipes(
     search: Optional[str] = Query(default=None, max_length=100),
     is_verified: Optional[bool] = Query(default=None, description="Filter by verification status"),
     my_library: bool = Query(default=False, description="True = show only this doctor's personal library items"),
+    without: Optional[AllergenGroup] = Query(default=None, description="Leave out dishes with this allergen"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     doctor: Doctor = Depends(get_current_doctor),
@@ -1121,12 +1142,16 @@ async def browse_recipes(
         stmt = stmt.where(FoodItem.meal_time_tags.any(meal_time))
     if search:
         stmt = stmt.where(FoodItem.recipe_name.ilike(f"%{search}%"))
+    if without:
+        stmt = stmt.where(FoodItem.id.notin_(await dishes_to_avoid(session, without)))
 
     offset = (page - 1) * page_size
-    stmt = stmt.order_by(FoodItem.recipe_name).offset(offset).limit(page_size)
+    stmt = stmt.order_by(FoodItem.recipe_name, FoodItem.id).offset(offset).limit(page_size)
 
-    result = await session.execute(stmt)
-    return result.scalars().all()
+    foods = (await session.execute(stmt)).scalars().all()
+    known = await dish_contents(session, [f.id for f in foods])  # type: ignore[misc]
+    return [FoodItemSummary.model_validate(f).model_copy(update={"contains": contains(known[f.id])})  # type: ignore[index]
+            for f in foods]
 
 
 # ─── POST /api/v1/doctor/recipes ──────────────────────────────────────────

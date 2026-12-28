@@ -33,6 +33,10 @@ class PatientSummary(BaseModel):
     renewal_requested: bool = False
     renewal_requested_at: Optional[datetime] = None
     expiring_soon: bool = False
+    daily_calorie_target: Optional[float] = None
+    # Set by the patient list and patient page only
+    last_food_log: Optional[date] = None
+    plan_status: Optional[str] = None   # draft / approved, None = no active plan
     model_config = {"from_attributes": True}
 
 
@@ -160,6 +164,7 @@ class FoodItemSummary(BaseModel):
     is_verified: bool
     image_url: Optional[str]
     doctor_id: Optional[int] = None
+    contains: Optional[list[str]] = None   # allergen groups, None = not known
     model_config = {"from_attributes": True}
 
 
