@@ -43,7 +43,6 @@ export interface PatientVisit {
   id: number;
   patient_id: number;
   doctor_id: number;
-  token_2: string;
   cycle_start: string;
   cycle_expiry: string;
   last_charged_at: string | null;
@@ -92,7 +91,6 @@ export interface RecordVisitResponse {
 export interface RenewalApproveResponse {
   message: string;
   token_1: string;
-  token_2: string;
   token_1_expiry: string;
 }
 
@@ -251,7 +249,7 @@ export interface DashboardStats {
   pending_requests: number;
   plans_generated_this_week: number;
   inactive_patients: { patient_id: number; name: string; email: string }[];
-  expiring_soon: { patient_id: number; name: string; subscription_end_date: string }[];
+  expiring_soon: { patient_id: number; name: string; token_1_expiry: string }[];
   product_tour_completed_at: string | null;
 }
 

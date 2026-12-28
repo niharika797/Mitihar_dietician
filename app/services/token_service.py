@@ -2,9 +2,13 @@
 Token service — generates and manages Token 1 (permanent patient ID)
 and Token 2 (monthly visit tracker).
 """
-import random
-import string
+import secrets
 from datetime import datetime, timezone, timedelta
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ..models.db_models import Patient, PatientRequest, PatientVisit, SubscriptionCode
 
 # ── Billing / cycle constants ─────────────────────────────────────────────
 # These were literals scattered across patients.py, doctor.py and admin.py.
@@ -26,8 +30,7 @@ CYCLE_DAYS = 30
 A future 3/6-month plan is modelled as N *sequential* monthly cycles, not one
 long cycle — that keeps is_chargeable_visit, the grace window, and admin.py's
 revenue-by-cycle_start-month attribution all working unchanged. Do not stretch
-this to 90/180; mint more cycles instead. See token_1_expiry_from_now, which
-takes the subscription length separately.
+this to 90/180; mint more cycles instead, as set_subscription does.
 """
 
 VISIT_GRACE_DAYS = 15
@@ -35,9 +38,8 @@ VISIT_GRACE_DAYS = 15
 cycle_start, and follow-ups within this many days of the last charge are free."""
 
 
-def _random_suffix(length: int = 5) -> str:
-    """Uppercase alphanumeric random suffix."""
-    return "".join(random.choices(string.ascii_uppercase + string.digits, k=length))
+# No 0/O or 1/I/L: patients read the code out and doctors type it.
+_CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 
 def generate_token_1(patient_id: int) -> str:
@@ -52,19 +54,98 @@ def generate_token_1(patient_id: int) -> str:
 def generate_token_2() -> str:
     """
     Generate a fresh Token 2 for a new 30-day visit cycle.
-    Format: TKN2-XXXXX  (e.g. TKN2-AB3K7)
+    Format: TKN2-XXXXXXXX  (e.g. TKN2-AB3K7MQ9)
     """
-    return f"TKN2-{_random_suffix(5)}"
+    return "TKN2-" + "".join(secrets.choice(_CODE_LETTERS) for _ in range(8))
 
 
-def token_1_expiry_from_now(days: int = CYCLE_DAYS) -> datetime:
-    """Return the UTC subscription expiry, `days` from now.
+async def current_cycle(session: AsyncSession, patient_id: int, doctor_id: int, at: datetime | None = None) -> PatientVisit | None:
+    """The visit cycle that covers `at` (now by default), locked so two visits can't be counted at once.
+    A renewed patient also has a cycle that hasn't started yet, so both ends are checked."""
+    at = at or datetime.now(timezone.utc)
+    result = await session.execute(
+        select(PatientVisit).where(
+            PatientVisit.patient_id == patient_id,
+            PatientVisit.doctor_id == doctor_id,
+            PatientVisit.cycle_start <= at,
+            PatientVisit.cycle_expiry > at,
+        ).order_by(PatientVisit.cycle_start.desc()).with_for_update()
+    )
+    return result.scalars().first()
 
-    `days` is the SUBSCRIPTION length, which is deliberately a separate number
-    from CYCLE_DAYS (the visit-cycle length) even though both are 30 today. A
-    future 6-month plan passes 180 here while visit cycles stay monthly.
+
+async def set_subscription(session: AsyncSession, patient: Patient, doctor_id: int | None, until: datetime | None = None) -> datetime:
     """
-    return datetime.now(timezone.utc) + timedelta(days=days)
+    Start or extend a subscription: the only place that does. Returns the new end.
+
+    Without `until` it adds CYCLE_DAYS. Paying early never loses days: with the same doctor the
+    time is added to what is left. Then it adds back-to-back visit cycles up to that end, so
+    running cycles keep their visit code and charges.
+    """
+    now = datetime.now(timezone.utc)
+    await session.refresh(patient, with_for_update=True)
+    if until is None:
+        left = patient.token_1_expiry if patient.token_1_active and patient.doctor_id == doctor_id else None
+        until = max(now, left or now) + timedelta(days=CYCLE_DAYS)
+
+    patient.doctor_id = doctor_id
+    patient.user_type = "doctor_assigned" if doctor_id else "standalone"
+    patient.subscription_status = "active"
+    patient.subscription_end_date = until
+    patient.token_1 = patient.token_1 or generate_token_1(patient.id)
+    patient.token_1_active = True
+    patient.token_1_expiry = until
+    patient.renewal_requested = False
+    patient.renewal_requested_at = None
+    patient.expiring_soon = False
+
+    if doctor_id:
+        last = await session.scalar(
+            select(PatientVisit.cycle_expiry)
+            .where(PatientVisit.patient_id == patient.id, PatientVisit.doctor_id == doctor_id)
+            .order_by(PatientVisit.cycle_expiry.desc()).limit(1)
+        )
+        start = max(now, last or now)
+        while start < until - timedelta(hours=1):  # older rows end a moment apart from their subscription
+            end = start + timedelta(days=CYCLE_DAYS)
+            session.add(PatientVisit(patient_id=patient.id, doctor_id=doctor_id, token_2=generate_token_2(),
+                                     cycle_start=start, cycle_expiry=end, visit_counter=0))
+            start = end
+        # Other doctors must not be able to take over a patient who is now connected.
+        await session.execute(
+            update(PatientRequest)
+            .where(PatientRequest.patient_id == patient.id, PatientRequest.status == "pending")
+            .values(status="closed", responded_at=now)
+        )
+    await session.flush()
+    return until
+
+
+async def renew(session: AsyncSession, patient: Patient) -> datetime | None:
+    """Approve a renewal request. None if there is none, so a double click can't add two months."""
+    claimed = await session.execute(
+        update(Patient)
+        .where(Patient.id == patient.id, Patient.renewal_requested.is_(True), Patient.doctor_id.isnot(None))
+        .values(renewal_requested=False).returning(Patient.doctor_id)
+        .execution_options(synchronize_session=False)
+    )
+    row = claimed.first()
+    return await set_subscription(session, patient, row[0]) if row else None
+
+
+async def disconnect_patients(session: AsyncSession, *where) -> None:
+    """End the subscription and the doctor link of the matching patients. Accounts and visit history stay."""
+    ids = list((await session.scalars(select(Patient.id).where(*where).with_for_update())).all())
+    await session.execute(update(Patient).where(Patient.id.in_(ids)).values(
+        doctor_id=None, user_type="standalone", subscription_status="inactive", subscription_end_date=None,
+        token_1_active=False, token_1_expiry=None,
+        renewal_requested=False, renewal_requested_at=None, expiring_soon=False,
+    ))
+    # An old "accepted" request would make the app wait for a doctor who is gone.
+    await session.execute(update(PatientRequest).where(
+        PatientRequest.patient_id.in_(ids), PatientRequest.status == "accepted").values(status="closed"))
+    await session.execute(update(SubscriptionCode).where(
+        SubscriptionCode.reserved_by.in_(ids), SubscriptionCode.is_used.is_(False)).values(reserved_by=None, reserved_at=None))
 
 
 def is_chargeable_visit(

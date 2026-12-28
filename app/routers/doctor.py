@@ -1,7 +1,7 @@
 import re
 import secrets
 import string
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -11,13 +11,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from ..core.clock import age_on, local_today
+from ..core.clock import IST, age_on, local_today
 from ..core.database import get_db
-from ..core.limiter import limiter
+from ..core.limiter import hit_key_limit, limiter
 from ..core.security import get_current_doctor
 from ..services.token_service import (
-    generate_token_2, token_1_expiry_from_now, is_chargeable_visit,
-    VISIT_CHARGE_INR, CYCLE_DAYS,
+    VISIT_CHARGE_INR, current_cycle, disconnect_patients, is_chargeable_visit, renew, set_subscription,
 )
 from ..services.meal_generator.tag_utils import VALID_TAGS, get_avoid_tags, get_prefer_tags
 from ..services.meal_generator.meal_generator import meal_generator
@@ -361,57 +360,20 @@ async def accept_request(
     if req is None:
         raise HTTPException(status_code=404, detail="Request not found")
 
+    # The lock makes a second doctor wait here, then see that the patient is taken.
+    patient = await session.get(Patient, req.patient_id, with_for_update=True, populate_existing=True)
+    if patient is None:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    if patient.doctor_id not in (None, did) and patient.subscription_status == "active":
+        raise HTTPException(status_code=409, detail="This patient already has another doctor")
+
     req.status = "accepted"
     req.responded_at = datetime.now(timezone.utc)
-
-    # ── Activate patient subscription ──────────────────────────────────────
-    from ..services.token_service import generate_token_1, token_1_expiry_from_now
-    token_1 = generate_token_1(req.patient_id)
-    now = datetime.now(timezone.utc)
-
-    await session.execute(
-        update(Patient)
-        .where(Patient.id == req.patient_id)
-        .values(
-            doctor_id=did,
-            user_type="doctor_assigned",
-            subscription_status="active",
-            # Token 1 — only set if not already assigned (idempotent)
-            token_1=token_1,
-            token_1_active=True,
-            token_1_expiry=token_1_expiry_from_now(),
-            renewal_requested=False,
-        )
-    )
     await session.flush()
-
-    # ── Create initial PatientVisit row (Token 2) ─────────────────────────
-    existing_pv = await session.execute(
-        select(PatientVisit).where(
-            PatientVisit.patient_id == req.patient_id,
-            PatientVisit.doctor_id == did,
-        )
-    )
-    if existing_pv.scalars().first() is None:
-        pv = PatientVisit(
-            patient_id=req.patient_id,
-            doctor_id=did,
-            token_2=generate_token_2(),
-            cycle_start=now,
-            cycle_expiry=now + timedelta(days=CYCLE_DAYS),
-            visit_counter=0,
-        )
-        session.add(pv)
-        await session.flush()
+    await set_subscription(session, patient, did)
 
     # ── Auto-generate diet plan if patient has onboarded ─────────────────
-    # Fetch the patient to check if onboarding is done (height/weight set)
-    pat_result = await session.execute(
-        select(Patient).where(Patient.id == req.patient_id)
-    )
-    patient = pat_result.scalars().first()
-
-    if patient and patient.height_cm and patient.weight_kg and float(patient.height_cm) > 0:
+    if patient.height_cm and patient.weight_kg and float(patient.height_cm) > 0:
         # Never blocks accepting: if this fails, the patient can generate from the app.
         if await DietPlanService().get_diet_plan(str(patient.id), session=session) is None:
             await _regen_plan(patient, session)
@@ -419,8 +381,7 @@ async def accept_request(
     # ── FCM: notify patient that doctor accepted ──────────────────────────
     try:
         from ..services.notification_service import notify_doctor_accepted
-        if patient:
-            notify_doctor_accepted(patient, doctor.name)
+        notify_doctor_accepted(patient, doctor.name)
     except Exception:
         pass  # fire-and-forget — never block accept flow
 
@@ -611,16 +572,7 @@ async def remove_patient(
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    await session.execute(
-        update(Patient)
-        .where(Patient.id == patient_id)
-        .values(
-            doctor_id=None,
-            user_type="standalone",
-            subscription_status="inactive",
-        )
-    )
-    await session.flush()
+    await disconnect_patients(session, Patient.id == patient_id)
     return {"message": f"Patient {patient_id} removed from your list", "patient_id": patient_id}
 
 
@@ -1579,13 +1531,12 @@ async def get_dashboard(
         if p.id not in active_patient_ids
     ]
 
-    # Expiring soon — subscription_end_date within next 7 days
+    # Expiring soon — subscription ends within the next 7 days
     expiring_result = await session.execute(
         select(Patient).where(
             Patient.doctor_id == did,
             Patient.subscription_status == "active",
-            Patient.subscription_end_date.isnot(None),
-            Patient.subscription_end_date <= seven_days_ahead,
+            Patient.token_1_expiry <= seven_days_ahead,
         )
     )
     expiring_patients = expiring_result.scalars().all()
@@ -1593,7 +1544,7 @@ async def get_dashboard(
         {
             "patient_id": p.id,
             "name": p.name,
-            "subscription_end_date": p.subscription_end_date.isoformat() if p.subscription_end_date else None,
+            "token_1_expiry": p.token_1_expiry.isoformat() if p.token_1_expiry else None,
         }
         for p in expiring_patients
     ]
@@ -1668,16 +1619,9 @@ async def record_patient_visit(
 
     now = datetime.now(timezone.utc)
 
-    # Get current active PatientVisit row
-    pv_result = await session.execute(
-        select(PatientVisit).where(
-            PatientVisit.patient_id == patient_id,
-            PatientVisit.doctor_id == did,
-            PatientVisit.cycle_expiry > now,
-        ).order_by(PatientVisit.cycle_start.desc())
-    )
-    pv = pv_result.scalars().first()
-
+    # A doctor must not be able to try codes until one fits.
+    hit_key_limit("visit-code", str(patient_id), "10/15 minutes")
+    pv = await current_cycle(session, patient_id, did)
     if pv is None:
         raise HTTPException(
             status_code=400,
@@ -1752,23 +1696,22 @@ async def flag_visit(
     did = _doctor_id(request)
 
     pat_result = await session.execute(
-        select(Patient).where(Patient.id == patient_id, Patient.doctor_id == did)
+        select(Patient).where(Patient.id == patient_id, Patient.doctor_id == did).with_for_update()
     )
     patient = pat_result.scalars().first()
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
 
     now = datetime.now(timezone.utc)
+    # One question per visit: a patient who answers the same visit twice would be charged twice.
+    today = datetime.combine(local_today(), time.min, IST)
+    if await session.scalar(select(PendingVisitApproval.id).where(
+        PendingVisitApproval.patient_id == patient_id, PendingVisitApproval.doctor_id == did,
+        PendingVisitApproval.visit_date >= today,
+    ).limit(1)):
+        raise HTTPException(status_code=409, detail="You already flagged a visit for this patient today")
 
-    # Get active PatientVisit to link to
-    pv_result = await session.execute(
-        select(PatientVisit).where(
-            PatientVisit.patient_id == patient_id,
-            PatientVisit.doctor_id == did,
-            PatientVisit.cycle_expiry > now,
-        ).order_by(PatientVisit.cycle_start.desc())
-    )
-    pv = pv_result.scalars().first()
+    pv = await current_cycle(session, patient_id, did)
 
     pending = PendingVisitApproval(
         patient_id=patient_id,
@@ -1870,7 +1813,7 @@ async def get_patient_visits(
     doctor: Doctor = Depends(get_current_doctor),
     session: AsyncSession = Depends(get_db),
 ):
-    """Return all visit cycles for a patient, newest first."""
+    """Visit cycles that have started, newest first. Never the visit code: it proves the patient is there."""
     did = _doctor_id(request)
     pat_result = await session.execute(
         select(Patient.id).where(Patient.id == patient_id, Patient.doctor_id == did)
@@ -1880,7 +1823,7 @@ async def get_patient_visits(
 
     result = await session.execute(
         select(PatientVisit)
-        .where(PatientVisit.patient_id == patient_id, PatientVisit.doctor_id == did)
+        .where(PatientVisit.patient_id == patient_id, PatientVisit.doctor_id == did, PatientVisit.cycle_start <= func.now())
         .order_by(PatientVisit.cycle_start.desc())
     )
     return result.scalars().all()
@@ -1925,7 +1868,7 @@ async def approve_renewal(
 ):
     """
     Doctor approves a single patient's renewal.
-    Reactivates Token 1 (same value), generates new Token 2, resets 30-day cycle.
+    Adds 30 days to the subscription; the next visit cycle starts when the current one ends.
     """
     from ..services.audit_service import log_action
     did = _doctor_id(request)
@@ -1936,33 +1879,9 @@ async def approve_renewal(
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    now = datetime.now(timezone.utc)
-    new_expiry = token_1_expiry_from_now()
-    new_token_2 = generate_token_2()
-
-    # Reactivate Token 1
-    await session.execute(
-        update(Patient).where(Patient.id == patient_id).values(
-            token_1_active=True,
-            token_1_expiry=new_expiry,
-            renewal_requested=False,
-            renewal_requested_at=None,
-            expiring_soon=False,
-            subscription_status="active",
-        )
-    )
-
-    # Create fresh PatientVisit (Token 2) for new cycle
-    pv = PatientVisit(
-        patient_id=patient_id,
-        doctor_id=did,
-        token_2=new_token_2,
-        cycle_start=now,
-        cycle_expiry=now + timedelta(days=CYCLE_DAYS),
-        visit_counter=0,
-    )
-    session.add(pv)
-    await session.flush()
+    new_expiry = await renew(session, patient)
+    if new_expiry is None:
+        raise HTTPException(status_code=409, detail="This patient has no open renewal request")
 
     await log_action(
         session, actor_id=did, actor_role="doctor",
@@ -1979,7 +1898,6 @@ async def approve_renewal(
     return RenewalApproveResponse(
         message=f"Renewal approved for patient {patient.name}.",
         token_1=patient.token_1,
-        token_2=new_token_2,
         token_1_expiry=new_expiry,
     )
 
@@ -2006,32 +1924,7 @@ async def approve_all_renewals(
     if not patients:
         return BulkRenewalResponse(approved_count=0, patient_ids=[])
 
-    now = datetime.now(timezone.utc)
-    approved_ids = []
-
-    for patient in patients:
-        new_expiry = token_1_expiry_from_now()
-        await session.execute(
-            update(Patient).where(Patient.id == patient.id).values(
-                token_1_active=True,
-                token_1_expiry=new_expiry,
-                renewal_requested=False,
-                renewal_requested_at=None,
-                expiring_soon=False,
-                subscription_status="active",
-            )
-        )
-        pv = PatientVisit(
-            patient_id=patient.id,
-            doctor_id=did,
-            token_2=generate_token_2(),
-            cycle_start=now,
-            cycle_expiry=now + timedelta(days=CYCLE_DAYS),
-            visit_counter=0,
-        )
-        session.add(pv)
-        approved_ids.append(patient.id)
-
+    approved_ids = [p.id for p in patients if await renew(session, p)]
     await session.flush()
     await log_action(
         session, actor_id=did, actor_role="doctor",

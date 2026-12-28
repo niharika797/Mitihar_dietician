@@ -56,7 +56,10 @@ export function VisitsTab({ patientId, patientName }: VisitsTabProps) {
       queryClient.invalidateQueries({ queryKey: qk.patientFlaggedVisits(patientId) });
       toast.success(res.message);
     },
-    onError: () => toast.error('Failed to flag visit'),
+    onError: (err: unknown) => {
+      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      toast.error(detail ?? 'Failed to flag visit');
+    },
   });
 
   const { data: flagged = [] } = useQuery({
@@ -66,9 +69,8 @@ export function VisitsTab({ patientId, patientName }: VisitsTabProps) {
   });
 
   // Active cycle = most recent visit row
-  const activeCycle: PatientVisit | null = visits[0] ?? null;
-  const now = Date.now();
-  const cycleActive = activeCycle ? new Date(activeCycle.cycle_expiry).getTime() > now : false;
+  const latest = visits[0];
+  const activeCycle: PatientVisit | null = latest && new Date(latest.cycle_expiry).getTime() > Date.now() ? latest : null;
 
   return (
     <div className="max-w-3xl space-y-6">
@@ -77,9 +79,8 @@ export function VisitsTab({ patientId, patientName }: VisitsTabProps) {
       <Card className="p-5">
         <h3 className="text-base font-medium text-foreground mb-4">Current Visit Cycle (Token 2)</h3>
         {activeCycle ? (
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-5">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
             {[
-              { label: 'Token 2', value: activeCycle.token_2 },
               { label: 'Cycle Start', value: new Date(activeCycle.cycle_start).toLocaleDateString('en-IN') },
               { label: 'Cycle Expiry', value: new Date(activeCycle.cycle_expiry).toLocaleDateString('en-IN') },
               { label: 'Visits (Charged)', value: String(activeCycle.visit_counter) },
@@ -91,7 +92,7 @@ export function VisitsTab({ patientId, patientName }: VisitsTabProps) {
             ))}
           </div>
         ) : (
-          <p className="text-sm text-muted-foreground mb-5">No active cycle. Record a visit to start one.</p>
+          <p className="text-sm text-muted-foreground mb-5">No active cycle. One starts when the subscription is active.</p>
         )}
 
         <div className="flex items-center gap-3 flex-wrap">
@@ -103,7 +104,7 @@ export function VisitsTab({ patientId, patientName }: VisitsTabProps) {
                 recordMut.mutate();
               }
             }}
-            placeholder="Token 2 (e.g. TKN2-AB3K7)"
+            placeholder="Token 2 (e.g. TKN2-AB3K7MQ9)"
             aria-label="Token 2 shown by the patient"
             className="h-10 px-3 w-56 rounded-lg border border-border bg-input-background text-sm font-mono text-foreground placeholder:font-sans placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
           />
@@ -236,7 +237,7 @@ export function VisitsTab({ patientId, patientName }: VisitsTabProps) {
           <table className="w-full">
             <thead>
               <tr className="bg-input-background border-b border-border">
-                {['Token 2', 'Cycle Start', 'Cycle Expiry', 'Last Charged', 'Visits'].map(h => (
+                {['Cycle Start', 'Cycle Expiry', 'Last Charged', 'Visits'].map(h => (
                   <th key={h} className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground">{h}</th>
                 ))}
               </tr>
@@ -244,7 +245,6 @@ export function VisitsTab({ patientId, patientName }: VisitsTabProps) {
             <tbody>
               {visits.map((v: PatientVisit) => (
                 <tr key={v.id} className="border-b border-border last:border-0 hover:bg-input-background">
-                  <td className="px-4 py-3 text-xs font-mono text-foreground">{v.token_2}</td>
                   <td className="px-4 py-3 text-sm text-secondary-foreground">{new Date(v.cycle_start).toLocaleDateString('en-IN')}</td>
                   <td className="px-4 py-3 text-sm text-secondary-foreground">{new Date(v.cycle_expiry).toLocaleDateString('en-IN')}</td>
                   <td className="px-4 py-3 text-sm text-secondary-foreground">

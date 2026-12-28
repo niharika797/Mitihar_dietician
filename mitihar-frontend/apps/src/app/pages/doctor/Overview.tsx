@@ -208,7 +208,7 @@ export function DoctorOverview() {
                     <span className="w-2 h-2 rounded-full bg-amber-500 flex-shrink-0" />
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-medium text-foreground">{p.name}</p>
-                      <p className="text-xs text-muted-foreground">Expires {p.subscription_end_date}</p>
+                      <p className="text-xs text-muted-foreground">Expires {new Date(p.token_1_expiry).toLocaleDateString('en-IN')}</p>
                     </div>
                     <button
                       onClick={() => navigate(`/doctor/patients/${p.patient_id}`)}

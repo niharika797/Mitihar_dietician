@@ -81,6 +81,7 @@ def _session(patient, visit):
             if getattr(obj, "id", None) is None:
                 obj.id = 4242
 
+    session.scalar = AsyncMock(return_value=None)  # no visit flagged today yet
     session.add = MagicMock(side_effect=_add)
     session.flush = AsyncMock(side_effect=_flush)
     session.added = added
@@ -247,8 +248,8 @@ def _patient_obj(pid=1):
 
 
 def _claimed(visit_date=None):
-    """Row shape returned by the RETURNING clause: (id, doctor_id, visit_date)."""
-    return (99, 7, visit_date or datetime.now(timezone.utc))
+    """Row shape returned by the RETURNING clause: (id, doctor_id, visit_date, patient_visit_id)."""
+    return (99, 7, visit_date or datetime.now(timezone.utc), 55)
 
 
 def test_respond_approve_charges_and_increments_once():

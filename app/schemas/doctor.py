@@ -247,7 +247,6 @@ class PatientVisitResponse(BaseModel):
     id: int
     patient_id: int
     doctor_id: int
-    token_2: str
     cycle_start: datetime
     cycle_expiry: datetime
     last_charged_at: Optional[datetime]
@@ -269,7 +268,6 @@ class RenewalApproveResponse(BaseModel):
     # A non-Optional str here made approve_renewal 500 on Pydantic response
     # validation for any patient whose token_1 was never issued.
     token_1: Optional[str]
-    token_2: str
     token_1_expiry: datetime
 
 
@@ -352,16 +350,6 @@ class PendingVisitApprovalResponse(BaseModel):
     status: str
     created_at: datetime
     model_config = {"from_attributes": True}
-
-
-# ── Visit data on patient summary ─────────────────────────────────────────
-
-class PatientSummaryWithVisit(PatientSummary):
-    """PatientSummary extended with the latest visit cycle data."""
-    token_2: Optional[str] = None
-    visits_this_cycle: int = 0
-    cycle_expiry: Optional[datetime] = None
-    last_visit_at: Optional[datetime] = None
 
 
 # ── Meal config ───────────────────────────────────────────────────────────

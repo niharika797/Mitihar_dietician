@@ -16,7 +16,8 @@ from ..models.db_models import (
 )
 from ..services.dish_safety import dish_contents, label_problem
 from ..services.dish_service import normalize_dish_name, canonical_collision
-from ..services.token_service import VISIT_CHARGE_INR, CYCLE_DAYS
+from ..services.refresh_token_service import revoke_user
+from ..services.token_service import VISIT_CHARGE_INR, disconnect_patients, renew, set_subscription
 from ..schemas.admin import (
     CreateDoctorRequest, UpdateDoctorRequest, DoctorAdminView, PlatformStats,
     DoctorDetailView, PaginatedAuditLogs,
@@ -219,6 +220,7 @@ async def deactivate_doctor(
     await session.execute(
         update(Doctor).where(Doctor.id == doctor_id).values(is_active=False)
     )
+    await revoke_user(session, "doctor", doctor_id)
     await session.flush()
     await log_action(
         session,
@@ -230,6 +232,27 @@ async def deactivate_doctor(
         ip_address=request.client.host if request.client else None,
     )
     return {"message": f"Doctor {doctor_id} deactivated"}
+
+
+@router.patch("/doctors/{doctor_id}/activate")
+async def activate_doctor(
+    doctor_id: int,
+    request: Request,
+    admin: Admin = Depends(get_current_admin),
+    session: AsyncSession = Depends(get_db),
+):
+    """Undo a deactivation. Patients who stayed with the doctor are still connected."""
+    doctor = await session.get(Doctor, doctor_id)
+    if doctor is None:
+        raise HTTPException(status_code=404, detail="Doctor not found")
+    if doctor.is_active:
+        raise HTTPException(status_code=400, detail="Doctor is already active")
+    doctor.is_active = True
+    await log_action(
+        session, actor_id=admin.id, actor_role="admin", action="activate_doctor",
+        entity_type="doctor", entity_id=doctor_id, ip_address=request.client.host if request.client else None,
+    )
+    return {"message": f"Doctor {doctor_id} activated"}
 
 
 # ─── GET /api/v1/admin/doctors/{doctor_id} ────────────────────────────────
@@ -275,11 +298,8 @@ async def delete_doctor(
         raise HTTPException(status_code=404, detail="Doctor not found")
 
     # Disconnect all patients
-    await session.execute(
-        update(Patient)
-        .where(Patient.doctor_id == doctor_id)
-        .values(doctor_id=None, user_type="standalone", subscription_status="inactive")
-    )
+    await disconnect_patients(session, Patient.doctor_id == doctor_id)
+    await revoke_user(session, "doctor", doctor_id)
 
     # Soft-delete the doctor
     await session.execute(
@@ -428,11 +448,13 @@ async def override_subscription(
 
     new_end = datetime.now(timezone.utc) + timedelta(days=days) if status == "active" else None
 
-    await session.execute(
-        update(Patient)
-        .where(Patient.id == patient_id)
-        .values(subscription_status=status, subscription_end_date=new_end)
-    )
+    if new_end:
+        await set_subscription(session, patient, patient.doctor_id, until=new_end)
+    else:
+        await session.execute(
+            update(Patient).where(Patient.id == patient_id)
+            .values(subscription_status="inactive", subscription_end_date=None, token_1_active=False, expiring_soon=False)
+        )
     await session.flush()
 
     await log_action(session, actor_id=admin.id, actor_role="admin",
@@ -954,8 +976,6 @@ async def admin_override_approve_renewal(
     session: AsyncSession = Depends(get_db),
 ):
     """Admin manually approves a renewal if doctor is unresponsive."""
-    from ..services.token_service import generate_token_2, token_1_expiry_from_now
-    from datetime import datetime, timezone, timedelta
     from ..services.audit_service import log_action
 
     pat_result = await session.execute(select(Patient).where(Patient.id == patient_id))
@@ -963,31 +983,8 @@ async def admin_override_approve_renewal(
     if patient is None:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    now = datetime.now(timezone.utc)
-    new_expiry = token_1_expiry_from_now()
-
-    await session.execute(
-        update(Patient).where(Patient.id == patient_id).values(
-            token_1_active=True,
-            token_1_expiry=new_expiry,
-            renewal_requested=False,
-            renewal_requested_at=None,
-            expiring_soon=False,
-            subscription_status="active",
-        )
-    )
-
-    if patient.doctor_id:
-        pv = PatientVisit(
-            patient_id=patient_id,
-            doctor_id=patient.doctor_id,
-            token_2=generate_token_2(),
-            cycle_start=now,
-            cycle_expiry=now + timedelta(days=CYCLE_DAYS),
-            visit_counter=0,
-        )
-        session.add(pv)
-
+    if await renew(session, patient) is None:
+        raise HTTPException(status_code=409, detail="This patient has no open renewal request")
     await session.flush()
     await log_action(
         session, actor_id=admin.id, actor_role="admin",

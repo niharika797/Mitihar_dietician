@@ -5,7 +5,7 @@ import os
 from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Header, HTTPException
-from sqlalchemy import update, select, delete
+from sqlalchemy import delete, func, or_, select, update
 
 from ..core.config import settings
 from ..core.database import AsyncSessionLocal
@@ -100,8 +100,8 @@ async def flag_expiring_patients(x_cron_secret: str | None = Header(default=None
 @router.post("/deactivate-expired-patients")
 async def deactivate_expired_patients(x_cron_secret: str | None = Header(default=None)):
     """
-    Set token_1_active=False for patients whose token_1_expiry has passed.
-    Idempotent at DB level: WHERE token_1_active=True means second call updates 0 rows.
+    End the subscription of patients whose time has passed.
+    Idempotent at DB level: a second call finds no active rows.
     PostgreSQL row-level locking on UPDATE ensures concurrent calls don't double-write:
     the second transaction waits, then sees already-False rows and exits cleanly.
     """
@@ -112,11 +112,12 @@ async def deactivate_expired_patients(x_cron_secret: str | None = Header(default
             result = await session.execute(
                 update(Patient)
                 .where(
-                    Patient.token_1_active == True,
-                    Patient.token_1_expiry != None,
-                    Patient.token_1_expiry <= now,
+                    # Rows this job handled before it also set the status are still "active".
+                    or_(Patient.token_1_active.is_(True), Patient.subscription_status == "active"),
+                    # The later of the two: old admin overrides only moved subscription_end_date.
+                    func.greatest(Patient.token_1_expiry, Patient.subscription_end_date) <= now,
                 )
-                .values(token_1_active=False, expiring_soon=False)
+                .values(token_1_active=False, subscription_status="inactive", expiring_soon=False)
                 .returning(Patient.id)
             )
             deactivated = result.fetchall()
