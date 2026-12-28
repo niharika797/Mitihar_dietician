@@ -3,14 +3,15 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
-  Plus, Search, ChefHat, Flame, Beef, Wheat, Sparkles,
+  Plus, Search, ChefHat, Flame, Beef, Wheat,
   Loader2, X, AlertCircle, UserPlus, Calendar, Check,
 } from 'lucide-react';
-import apiClient from '../../../lib/axios';
-import { doctorApi, FoodItemSummary, PatientSummary } from '../../../lib/doctorApi';
+import { AssignRecipeResult, doctorApi, FoodItemSummary, PatientSummary } from '../../../lib/doctorApi';
+import { apiError } from '../../../lib/apiError';
 import { qk } from '../../../lib/queryKeys';
 import { Button } from '../../components/ui/Button';
 import { Card } from '../../components/ui/Card';
+import { RecipeForm } from '../../components/recipes/RecipeForm';
 import { EASE_OUT } from '../../lib/motion-tokens';
 
 const AVOID_TAGS = [
@@ -28,7 +29,7 @@ const formatTag = (tag: string) =>
 
 // ── Assign Recipe Modal ──────────────────────────────────────────────────────────
 function todayStr() {
-  return new Date().toISOString().slice(0, 10);
+  return new Date().toLocaleDateString('en-CA');   // local date as YYYY-MM-DD, not UTC
 }
 
 interface AssignModalProps {
@@ -42,6 +43,8 @@ function AssignModal({ recipe, onClose }: AssignModalProps) {
   const [mealType, setMealType]       = useState('Breakfast');
   const [mealDate, setMealDate]       = useState(() => todayStr());
   const [note, setNote]               = useState('');
+  const [unsafe, setUnsafe]           = useState<AssignRecipeResult['unsafe']>([]);
+  const [reason, setReason]           = useState('');
 
   const { data: patients = [], isLoading: patientsLoading } = useQuery({
     queryKey: ['doctor', 'all-patients'],
@@ -52,21 +55,22 @@ function AssignModal({ recipe, onClose }: AssignModalProps) {
   const assignMutation = useMutation({
     mutationFn: () =>
       doctorApi.assignRecipe(recipe.id, {
-        patient_ids: selectedIds,
+        patient_ids: unsafe.length ? unsafe.map(u => u.patient_id) : selectedIds,
         meal_type:   mealType,
         meal_date:   mealDate,
         note:        note || undefined,
+        override_reason: unsafe.length ? reason.trim() : undefined,
       }),
-    onSuccess: (data: any) => {
+    onSuccess: data => {
       queryClient.invalidateQueries({ queryKey: ['doctor', 'patient'] });
-      toast.success(
-        data.updated_count
-          ? `Assigned to ${data.updated_count} patient${data.updated_count > 1 ? 's' : ''}`
-          : 'No patients updated — they may not have an active plan',
-      );
-      onClose();
+      if (data.updated_count) toast.success(`Added to the plan of ${data.updated_count} patient${data.updated_count > 1 ? 's' : ''}`);
+      if (data.failed_patient_ids.length) {
+        toast.error(`${data.failed_patient_ids.length} not updated: no ${mealType.toLowerCase()} planned on that day`);
+      }
+      if (data.unsafe.length) setUnsafe(data.unsafe);
+      else onClose();
     },
-    onError: () => toast.error('Failed to assign recipe'),
+    onError: err => toast.error(apiError(err, 'Failed to assign recipe')),
   });
 
   const toggle = (id: number) =>
@@ -100,6 +104,23 @@ function AssignModal({ recipe, onClose }: AssignModalProps) {
         </div>
 
         {/* Body */}
+        {unsafe.length > 0 ? (
+          <div className="overflow-y-auto p-5 flex-1" role="alert">
+            <p className="text-sm font-medium text-destructive mb-2">Not added for these patients: it is not safe for them.</p>
+            <ul className="mb-4 space-y-1.5">
+              {unsafe.map(u => (
+                <li key={u.patient_id} className="text-sm text-foreground">
+                  {u.name}<span className="block text-xs text-destructive">{u.conflicts.join(' · ')}</span>
+                </li>
+              ))}
+            </ul>
+            <label htmlFor="assign-reason" className="block text-xs font-medium text-secondary-foreground mb-1.5">
+              Reason to add it anyway (kept with the plan)
+            </label>
+            <input id="assign-reason" value={reason} maxLength={300} onChange={e => setReason(e.target.value)}
+              className="w-full h-9 px-3 rounded-md border border-border bg-input-background text-sm focus:outline-none focus:ring-2 focus:ring-ring" />
+          </div>
+        ) : (
         <div className="overflow-y-auto p-5 flex-1">
           {/* Patients */}
           <p className="text-xs font-medium text-secondary-foreground mb-2">
@@ -182,26 +203,27 @@ function AssignModal({ recipe, onClose }: AssignModalProps) {
             />
           </div>
         </div>
+        )}
 
         {/* Footer */}
         <div className="flex items-center justify-between gap-3 p-5 border-t border-border">
           <p className="text-xs text-muted-foreground">
-            {selectedIds.length > 0 ? `${selectedIds.length} patient${selectedIds.length > 1 ? 's' : ''} selected` : 'No patients selected'}
+            {unsafe.length > 0 ? '' : selectedIds.length > 0 ? `${selectedIds.length} patient${selectedIds.length > 1 ? 's' : ''} selected` : 'No patients selected'}
           </p>
           <div className="flex gap-2">
             <Button variant="outline" size="md" onClick={onClose}>
-              Cancel
+              {unsafe.length ? 'Leave them out' : 'Cancel'}
             </Button>
             <Button
-              variant="primary"
+              variant={unsafe.length ? 'destructive' : 'primary'}
               size="md"
               onClick={() => assignMutation.mutate()}
-              disabled={selectedIds.length === 0 || !mealDate || assignMutation.isPending}
+              disabled={assignMutation.isPending || !mealDate || (unsafe.length ? reason.trim().length < 3 : selectedIds.length === 0)}
             >
               {assignMutation.isPending
                 ? <Loader2 size={14} className="animate-spin" />
                 : <UserPlus size={14} />}
-              Assign
+              {unsafe.length ? 'Add anyway' : 'Assign'}
             </Button>
           </div>
         </div>
@@ -318,46 +340,6 @@ const MEAL_TIMES = ['All', 'Breakfast', 'Lunch', 'Dinner'];
 const VERIFIED_OPTIONS = ['All', 'Verified', 'Unverified'] as const;
 type VerifiedFilter = typeof VERIFIED_OPTIONS[number];
 
-interface AiEstimate {
-  dish_name: string;
-  calories: number;
-  protein: number;
-  carbs: number;
-  fat: number;
-  cuisine: string;
-  serving_description: string;
-}
-
-interface AddForm {
-  recipe_name: string;
-  slot_type: string;
-  calories: string;
-  protein: string;
-  carbs: string;
-  fat: string;
-  fiber: string;
-  amount_g: string;
-  sodium: string;
-  diet_type: string;
-  meal_time: string;
-  region: string;
-}
-
-const EMPTY_FORM: AddForm = {
-  recipe_name: '',
-  slot_type: 'main_dish',
-  calories: '',
-  protein: '',
-  carbs: '',
-  fat: '',
-  fiber: '',
-  amount_g: '',
-  sodium: '',
-  diet_type: 'Vegetarian',
-  meal_time: 'Breakfast',
-  region: '',
-};
-
 
 // ── RecipeCard ─────────────────────────────────────────────────────────────────
 interface RecipeCardProps {
@@ -442,171 +424,6 @@ function RecipeCard({ recipe, onAssign }: RecipeCardProps) {
   );
 }
 
-// ── AddRecipeForm ──────────────────────────────────────────────────────────────
-interface AddRecipeFormProps {
-  onSuccess: () => void;
-  onCancel: () => void;
-}
-
-function AddRecipeForm({ onSuccess, onCancel }: AddRecipeFormProps) {
-  const queryClient = useQueryClient();
-  const [form, setForm] = useState<AddForm>(EMPTY_FORM);
-  const [nameInput, setNameInput] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiEstimate, setAiEstimate] = useState<AiEstimate | null>(null);
-  const [aiError, setAiError] = useState('');
-  const [aiHighlighted, setAiHighlighted] = useState(false);
-
-  const addMutation = useMutation({
-    mutationFn: () => doctorApi.addRecipe({
-      recipe_name: form.recipe_name, slot_type: form.slot_type,
-      cal_per_serving: Number(form.calories), protein_per_serving: Number(form.protein),
-      carbs_per_serving: Number(form.carbs), fat_per_serving: Number(form.fat),
-      fiber_per_serving: Number(form.fiber) || 0,
-      serving_weight_g: Number(form.amount_g),
-      sodium_per_serving: form.sodium ? Number(form.sodium) : undefined,
-      diet_type: form.diet_type,
-      meal_time_tags: form.meal_time ? [form.meal_time] : [], plan_type_tags: ['Healthy'],
-      ingredients: [], region_tags: form.region ? [form.region] : [],
-      submit_to_global: false,
-    }),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['doctor', 'recipes'] });
-      toast.success('Recipe added — pending admin approval');
-      onSuccess();
-    },
-    onError: () => toast.error('Failed to add recipe'),
-  });
-
-  const handleNameChange = (val: string) => {
-    setNameInput(val);
-    setForm(p => ({ ...p, recipe_name: val }));
-    setAiEstimate(null); setAiError(''); setAiHighlighted(false);
-  };
-
-  const handleEstimate = async () => {
-    if (!nameInput.trim()) return;
-    setAiLoading(true); setAiError(''); setAiEstimate(null);
-    try {
-      const { data } = await apiClient.post<AiEstimate & { ai_estimated: boolean }>(
-        '/doctor/recipes/estimate', { dish_name: nameInput.trim() },
-      );
-      setAiEstimate(data); setAiHighlighted(true);
-      setForm(p => ({ ...p, recipe_name: data.dish_name || p.recipe_name,
-        calories: String(data.calories), protein: String(data.protein),
-        carbs: String(data.carbs), fat: String(data.fat),
-      }));
-    } catch (err: any) {
-      setAiError(err?.response?.data?.detail ?? 'Could not estimate nutrition. Please fill in values manually.');
-    } finally { setAiLoading(false); }
-  };
-
-  const macroInputClass = (highlighted: boolean) =>
-    `w-full h-10 px-3 rounded-md border text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent transition-colors ${
-      highlighted ? 'border-amber-500 bg-amber-50' : 'border-border bg-input-background'
-    }`;
-
-  return (
-    <Card className="p-5 mb-6">
-      <h2 className="text-base font-medium text-foreground mb-4">Add Recipe to Library</h2>
-      <form onSubmit={(e) => { e.preventDefault(); addMutation.mutate(); }} className="max-w-xl">
-        <div className="grid grid-cols-2 gap-4 mb-4">
-          <div className="col-span-2">
-            <label htmlFor="recipe-name" className="block text-sm font-medium text-secondary-foreground mb-1.5">
-              Recipe Name <span className="text-destructive ml-0.5">*</span>
-            </label>
-            <input id="recipe-name" required value={nameInput} onChange={e => handleNameChange(e.target.value)}
-              placeholder="e.g. Moong Dal Cheela"
-              className="w-full h-10 px-3 rounded-md border border-border bg-input-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent" />
-            {nameInput.trim().length >= 2 && !aiEstimate && (
-              <div className="mt-2 flex items-center gap-2">
-                <Button type="button" variant="outline" size="sm" onClick={handleEstimate} disabled={aiLoading}>
-                  {aiLoading ? <><Loader2 size={14} className="animate-spin" /> Estimating…</> : <><Sparkles size={14} className="text-amber-500" /> Estimate with AI</>}
-                </Button>
-                {aiError && <p className="text-xs text-destructive">{aiError}</p>}
-              </div>
-            )}
-            {aiEstimate && (
-              <div className="mt-2 flex items-start gap-2 px-3 py-2 bg-amber-50 border border-amber-500/30 rounded-md">
-                <Sparkles size={14} className="text-amber-500 mt-0.5 flex-shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-xs font-medium text-amber-700">AI estimate applied — please verify before saving</p>
-                  {aiEstimate.serving_description && <p className="text-xs text-amber-700 mt-0.5">Serving: {aiEstimate.serving_description}</p>}
-                </div>
-                <button type="button" onClick={() => { setAiEstimate(null); setAiHighlighted(false); }} className="text-muted-foreground hover:text-secondary-foreground">
-                  <X size={14} />
-                </button>
-              </div>
-            )}
-          </div>
-          <div>
-            <label htmlFor="recipe-slot" className="block text-sm font-medium text-secondary-foreground mb-1.5">Slot Type</label>
-            <select id="recipe-slot" value={form.slot_type} onChange={e => setForm(p => ({ ...p, slot_type: e.target.value }))}
-              className="w-full h-10 px-3 rounded-md border border-border bg-input-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring">
-              {['grain','dal_protein','main_dish','sabzi','beverage','snack','fruit','egg_dish'].map(s => <option key={s} value={s}>{s}</option>)}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="recipe-diet" className="block text-sm font-medium text-secondary-foreground mb-1.5">Diet Type</label>
-            <select id="recipe-diet" value={form.diet_type} onChange={e => setForm(p => ({ ...p, diet_type: e.target.value }))}
-              className="w-full h-10 px-3 rounded-md border border-border bg-input-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring">
-              {['Vegetarian','Non-Vegetarian','Eggetarian'].map(d => <option key={d}>{d}</option>)}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="recipe-meal-time" className="block text-sm font-medium text-secondary-foreground mb-1.5">Meal Time</label>
-            <select id="recipe-meal-time" value={form.meal_time} onChange={e => setForm(p => ({ ...p, meal_time: e.target.value }))}
-              className="w-full h-10 px-3 rounded-md border border-border bg-input-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring">
-              {['Breakfast','Lunch','Dinner'].map(t => <option key={t}>{t}</option>)}
-            </select>
-          </div>
-          <div>
-            <label htmlFor="recipe-region" className="block text-sm font-medium text-secondary-foreground mb-1.5">Region</label>
-            <input id="recipe-region" value={form.region} onChange={e => setForm(p => ({ ...p, region: e.target.value }))} placeholder="e.g. South Indian"
-              className="w-full h-10 px-3 rounded-md border border-border bg-input-background text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring" />
-          </div>
-          {(['calories','protein','carbs','fat','fiber'] as const).map((key, i) => (
-            <div key={key}>
-              <label htmlFor={`recipe-${key}`} className="block text-sm font-medium text-secondary-foreground mb-1.5">
-                {['Calories (kcal) *','Protein (g) *','Carbs (g) *','Fat (g) *','Fiber (g)'][i]}
-              </label>
-              <input id={`recipe-${key}`} required={key !== 'fiber'} type="number" min={0} value={form[key]}
-                onChange={e => { setForm(p => ({ ...p, [key]: e.target.value })); setAiHighlighted(false); }}
-                placeholder="0" className={macroInputClass(aiHighlighted && key !== 'fiber')} />
-            </div>
-          ))}
-          <div>
-            <label htmlFor="recipe-amount-g" className="block text-sm font-medium text-secondary-foreground mb-1.5">
-              Serving Size (grams) <span className="text-destructive ml-0.5">*</span>
-            </label>
-            <input id="recipe-amount-g" required type="number" min={1} value={form.amount_g}
-              onChange={e => setForm(p => ({ ...p, amount_g: e.target.value }))}
-              placeholder="e.g. 150"
-              className="w-full h-10 px-3 rounded-md border border-border bg-input-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent" />
-          </div>
-          <div>
-            <label htmlFor="recipe-sodium" className="block text-sm font-medium text-secondary-foreground mb-1.5">
-              Sodium (mg per serving)
-            </label>
-            <input id="recipe-sodium" type="number" min={0} value={form.sodium}
-              onChange={e => setForm(p => ({ ...p, sodium: e.target.value }))}
-              placeholder="0"
-              className="w-full h-10 px-3 rounded-md border border-border bg-input-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent" />
-          </div>
-        </div>
-        <div className="flex gap-3">
-          <Button type="submit" variant="primary" size="md" disabled={addMutation.isPending}>
-            {addMutation.isPending && <Loader2 size={14} className="animate-spin" />}
-            Add to Recipe Library
-          </Button>
-          <Button type="button" variant="outline" size="md" onClick={onCancel}>
-            Cancel
-          </Button>
-        </div>
-      </form>
-    </Card>
-  );
-}
 export function Recipes() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
@@ -656,11 +473,11 @@ export function Recipes() {
       </div>
 
       {/* ── Add recipe form ────────────────────────────────────────── */}
-            {showAddForm && (
-        <AddRecipeForm
-          onSuccess={() => setShowAddForm(false)}
-          onCancel={() => setShowAddForm(false)}
-        />
+      {showAddForm && (
+        <Card className="p-5 mb-6 max-w-2xl">
+          <h2 className="text-base font-medium text-foreground mb-4">New recipe</h2>
+          <RecipeForm onSaved={() => setShowAddForm(false)} onCancel={() => setShowAddForm(false)} />
+        </Card>
       )}
 
       {/* ── Filters ──────────────────────────────────────────────── */}

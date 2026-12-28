@@ -30,7 +30,7 @@ export function AdminShell() {
   // Pending food badge — count doctor-submitted unverified items
   const { data: pendingFoodItems = [] } = useQuery({
     queryKey: aqk.pendingFood(),
-    queryFn: () => adminApi.listFood({ source: 'doctor', is_verified: false, page_size: 100 }),
+    queryFn: adminApi.listPendingFood,
     staleTime: 3 * 60 * 1000,
   });
   const pendingFoodCount = pendingFoodItems.length;

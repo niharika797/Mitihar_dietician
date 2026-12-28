@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { Search, CheckCircle, XCircle, Utensils, Loader2 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
 import { adminApi, FoodAdminView } from '../../../lib/adminApi';
 import { aqk } from '../../../lib/queryKeys';
+import { apiError } from '../../../lib/apiError';
+
+const PAGE_SIZE = 50;
 
 type FoodTab = 'pending' | 'all' | 'rejected';
 
@@ -12,26 +15,34 @@ export function FoodDatabase() {
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<FoodTab>('pending');
   const [search, setSearch] = useState('');
+  const [query, setQuery] = useState({ search: '', page: 1 });
   const [rejectOpenId, setRejectOpenId] = useState<number | null>(null);
   const [rejectNote, setRejectNote] = useState('');
   const [confirmApproveId, setConfirmApproveId] = useState<number | null>(null);
 
-  // Query params by tab
-  const queryParams =
-    tab === 'pending'  ? { source: 'doctor', is_verified: false } :
-    tab === 'rejected' ? { source: 'rejected' } :
-    {};
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery({ search: search.trim(), page: 1 }), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-  const { data: items = [], isLoading, refetch } = useQuery({
+  const queryParams = {
+    ...(tab === 'pending'  ? { source: 'doctor_global', is_verified: false } :
+        tab === 'rejected' ? { source: 'rejected' } : {}),
+    ...(query.search ? { search: query.search } : {}),
+    page: query.page,
+  };
+
+  const { data: items = [], isLoading } = useQuery({
     queryKey: aqk.food(queryParams),
-    queryFn: () => adminApi.listFood({ ...queryParams, page_size: 100 }),
+    queryFn: () => adminApi.listFood({ ...queryParams, page_size: PAGE_SIZE }),
     staleTime: 30_000,
+    placeholderData: prev => prev,
   });
 
   // Also fetch pending count for badge (always)
   const { data: pendingItems = [] } = useQuery({
     queryKey: aqk.pendingFood(),
-    queryFn: () => adminApi.listFood({ source: 'doctor', is_verified: false, page_size: 100 }),
+    queryFn: adminApi.listPendingFood,
     staleTime: 30_000,
   });
 
@@ -43,7 +54,7 @@ export function FoodDatabase() {
       toast.success(`"${item?.recipe_name ?? 'Item'}" approved`);
       setConfirmApproveId(null);
     },
-    onError: () => toast.error('Failed to approve'),
+    onError: err => { toast.error(apiError(err, 'Failed to approve')); setConfirmApproveId(null); },
   });
 
   const rejectMutation = useMutation({
@@ -56,13 +67,8 @@ export function FoodDatabase() {
       setRejectOpenId(null);
       setRejectNote('');
     },
-    onError: () => toast.error('Failed to reject'),
+    onError: err => toast.error(apiError(err, 'Failed to reject')),
   });
-
-  const displayed = items.filter((i: FoodAdminView) =>
-    i.recipe_name.toLowerCase().includes(search.toLowerCase()) ||
-    i.diet_type.toLowerCase().includes(search.toLowerCase())
-  );
 
   const tabs: { id: FoodTab; label: string; count?: number }[] = [
     { id: 'pending',  label: 'Pending Approval', count: pendingItems.length },
@@ -82,7 +88,7 @@ export function FoodDatabase() {
       {/* Tabs */}
       <div className="flex gap-0 border-b border-[#E5E7EB] mb-4">
         {tabs.map(t => (
-          <button key={t.id} onClick={() => { setTab(t.id); setSearch(''); }}
+          <button key={t.id} onClick={() => { setTab(t.id); setSearch(''); setQuery({ search: '', page: 1 }); }}
             className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
               tab === t.id ? 'border-[#1E7C45] text-[#1E7C45]' : 'border-transparent text-[#6B7280] hover:text-[#374151]'
             }`}>
@@ -101,7 +107,7 @@ export function FoodDatabase() {
       {/* Search */}
       <div className="relative w-64 mb-4">
         <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
-        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search food items..."
+        <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search food items..." aria-label="Search food items"
           className="w-full h-9 pl-9 pr-3 rounded-md border border-[#D1D5DB] bg-white text-sm placeholder:text-[#9CA3AF] focus:outline-none focus:ring-2 focus:ring-[#1E7C45]" />
       </div>
 
@@ -111,7 +117,7 @@ export function FoodDatabase() {
         </div>
       ) : tab === 'pending' ? (
         /* ── Pending: card + inline approve/reject ── */
-        displayed.length === 0 ? (
+        items.length === 0 ? (
           <div className="bg-white border border-[#E5E7EB] rounded-lg py-16 flex flex-col items-center">
             <CheckCircle size={36} className="text-[#34B164] mb-3" />
             <p className="text-base font-medium text-[#374151]">All caught up!</p>
@@ -119,7 +125,7 @@ export function FoodDatabase() {
           </div>
         ) : (
           <div className="space-y-3">
-            {(displayed as FoodAdminView[]).map(item => (
+            {items.map(item => (
               <div key={item.id} className="bg-white border border-[#E5E7EB] rounded-lg p-4">
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex-1">
@@ -137,6 +143,14 @@ export function FoodDatabase() {
                     </p>
                     <p className="text-xs text-[#374151]">
                       <span className="font-medium">{Math.round(item.cal_per_serving)}</span> kcal / serving
+                    </p>
+                    <p className="text-xs text-[#374151] mt-1">
+                      <span className="font-medium">Contains: </span>
+                      {item.contains === null ? <span className="text-[#DC2626]">not answered</span>
+                        : item.contains.length ? item.contains.join(', ') : 'none of the listed allergens'}
+                    </p>
+                    <p className="text-xs text-[#6B7280] mt-1">
+                      <span className="font-medium">Ingredients: </span>{item.ingredients.join(', ') || 'not listed'}
                     </p>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
@@ -192,7 +206,7 @@ export function FoodDatabase() {
       ) : (
         /* ── All / Rejected: table ── */
         <div className="bg-white border border-[#E5E7EB] rounded-lg overflow-hidden">
-          {displayed.length === 0 ? (
+          {items.length === 0 ? (
             <div className="py-16 flex flex-col items-center">
               <Utensils size={32} className="text-[#D1D5DB] mb-3" />
               <p className="text-base font-medium text-[#374151]">No items found</p>
@@ -207,7 +221,7 @@ export function FoodDatabase() {
                 </tr>
               </thead>
               <tbody>
-                {(displayed as FoodAdminView[]).map(item => (
+                {items.map(item => (
                   <tr key={item.id} className="border-b border-[#F3F4F6] last:border-0 hover:bg-[#F9FAFB] transition-colors">
                     <td className="px-4 py-3 text-sm font-medium text-[#111827]">{item.recipe_name}</td>
                     <td className="px-4 py-3 text-sm text-[#6B7280]">{item.slot_type}</td>
@@ -229,6 +243,16 @@ export function FoodDatabase() {
               </tbody>
             </table>
           )}
+        </div>
+      )}
+
+      {(query.page > 1 || items.length === PAGE_SIZE) && (
+        <div className="flex items-center justify-end gap-3 mt-4 text-sm text-[#374151]">
+          <button onClick={() => setQuery(q => ({ ...q, page: q.page - 1 }))} disabled={query.page === 1}
+            className="h-8 px-3 rounded border border-[#E5E7EB] hover:bg-[#F3F4F6] disabled:opacity-40">Previous</button>
+          Page {query.page}
+          <button onClick={() => setQuery(q => ({ ...q, page: q.page + 1 }))} disabled={items.length < PAGE_SIZE}
+            className="h-8 px-3 rounded border border-[#E5E7EB] hover:bg-[#F3F4F6] disabled:opacity-40">Next</button>
         </div>
       )}
 

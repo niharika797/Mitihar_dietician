@@ -544,7 +544,7 @@ async def reject_food_item(
 
     # Soft-delete by marking source as "rejected" — preserves row for audit
     await session.execute(
-        update(FoodItem).where(FoodItem.id == food_id).values(source="rejected")
+        update(FoodItem).where(FoodItem.id == food_id).values(source="rejected", is_verified=False)
     )
     await session.flush()
     await log_action(session, actor_id=admin.id, actor_role="admin",

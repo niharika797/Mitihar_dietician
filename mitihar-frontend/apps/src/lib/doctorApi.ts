@@ -118,48 +118,10 @@ export interface PaginatedPatients {
   page_size: number;
 }
 
-export interface Dish {
-  food_id: number | null;
-  recipe_name: string;
-  slot_type: string;
-  calories: number;
-  // Session 22E (Bug 2): calories stays unscaled per-serving; scaled_calories =
-  // calories × factor is the portion-adjusted value to display. Optional for
-  // legacy dishes generated before 22E.
-  scaled_calories?: number;
-  factor?: number;
-  protein: number;
-  carbs: number;
-  fat: number;
-  fiber: number;
-  is_custom_override?: boolean;
-}
-
-export interface MealEntry {
-  Date: string;
-  'Meal Type': string;
-  'Menu Names': string;
-  'Diet Type': string;
-  'Total Calories': number;
-  'Total Protein': number;
-  'Total Carbs': number;
-  'Total Fat': number;
-  'Total Fiber': number;
-  // Session 22E (Bug 2): the slot's generation-time budget target. 'Total Calories'
-  // is now Σ(scaled_calories); 'Target Calories' is what it used to represent and
-  // anchors the doctor >10% divergence warning. Optional for legacy plans.
-  'Target Calories'?: number;
-  doctor_note?: string;
-  food_id?: number;
-  dishes?: Dish[];
-  recommendation_id?: number;
-}
-
 export interface RecommendationDetail {
   id: number;
   patient_id: number;
   week_start_date: string | null;
-  meals: MealEntry[];
   ingredient_checklist: unknown[];
   is_active: boolean;
   generated_by: string;
@@ -383,6 +345,9 @@ export interface PendingApprovalsResponse {
   pending: PendingApproval[];
 }
 
+export const ALLERGENS = ['dairy', 'gluten', 'tree nuts', 'peanuts', 'soy', 'eggs', 'fish'] as const;
+export type Allergen = typeof ALLERGENS[number];
+
 export interface RecipeCreateBody {
   recipe_name: string;
   slot_type: string;
@@ -391,14 +356,32 @@ export interface RecipeCreateBody {
   carbs_per_serving: number;
   fat_per_serving: number;
   fiber_per_serving: number;
-  serving_weight_g: number;
-  sodium_per_serving?: number;
+  serving_weight_g?: number;
   diet_type: string;
   meal_time_tags: string[];
-  plan_type_tags: string[];
+  contains: Allergen[];       // [] = the doctor said "none of these"
   ingredients: { name: string; amount_g: number }[];
-  region_tags: string[];
   submit_to_global: boolean;  // false = library only, true = also pending admin approval for global
+}
+
+export interface SimilarDish extends FoodItemSummary {
+  contains: Allergen[];
+  ingredients: { name: string; amount_g: number }[];
+}
+
+export interface NutritionEstimate {
+  dish_name: string;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  serving_description: string;
+}
+
+export interface AssignRecipeResult {
+  updated_count: number;
+  failed_patient_ids: number[];
+  unsafe: { patient_id: number; name: string; conflicts: string[] }[];
 }
 
 // ── API functions ─────────────────────────────────────────────────────────────
@@ -475,14 +458,14 @@ export const doctorApi = {
       .then(r => r.data),
 
   // Plan override
-  overridePlan: (id: number, body: { meals?: unknown[]; doctor_notes?: string }) =>
+  overridePlan: (id: number, body: { doctor_notes: string }) =>
     apiClient.put<RecommendationDetail>(`/doctor/patients/${id}/plan`, body).then(r => r.data),
 
   // Recipe assign
   assignRecipe: (
     recipeId: number,
-    body: { patient_ids: number[]; meal_type: string; meal_date: string; note?: string },
-  ) => apiClient.post(`/doctor/recipes/${recipeId}/assign`, body).then(r => r.data),
+    body: { patient_ids: number[]; meal_type: string; meal_date: string; note?: string; override_reason?: string },
+  ) => apiClient.post<AssignRecipeResult>(`/doctor/recipes/${recipeId}/assign`, body).then(r => r.data),
 
   // MFA setup flow (auth endpoints, not doctor endpoints)
   mfaSetup: () =>
@@ -525,31 +508,10 @@ export const doctorApi = {
       })
       .then(r => r.data),
 
-  patchDish: (
-    patientId: number,
-    date: string,
-    mealType: string,
-    dishIndex: number,
-    body: {
-      action: 'swap' | 'remove' | 'add';
-      replacement_food_id?: number | null;
-      custom_dish?: {
-        recipe_name: string;
-        calories: number;
-        protein?: number;
-        carbs?: number;
-        fat?: number;
-        fiber?: number;
-      } | null;
-      flag_for_database?: boolean;
-      slot_type?: string;
-    },
-  ) =>
+  // Likely allergens and similar dishes to copy, from the name alone
+  checkRecipe: (recipe_name: string, ingredients: string[]) =>
     apiClient
-      .patch(
-        `/doctor/patients/${patientId}/plan/meals/${date}/${mealType}/dishes/${dishIndex}`,
-        body,
-      )
+      .post<{ contains: Allergen[]; similar: SimilarDish[] }>('/doctor/recipes/check', { recipe_name, ingredients })
       .then(r => r.data),
 
   patchWeeklyDish: (
@@ -560,6 +522,7 @@ export const doctorApi = {
       action: 'swap' | 'add' | 'remove';
       food_item_id?: number;
       doctor_note?: string;
+      override_reason?: string;
     },
   ) =>
     apiClient
@@ -567,35 +530,6 @@ export const doctorApi = {
         `/doctor/patients/${patientId}/weekly-plan/combos/${comboId}/dishes/${dishIndex}`,
         body,
       )
-      .then(r => r.data),
-
-  // Add a custom dish directly to a patient's meal JSONB (no food_items record created by default)
-  addCustomDish: (
-    patientId: number,
-    date: string,
-    mealType: string,
-    body: {
-      recipe_name: string;
-      calories: number;
-      protein: number;
-      carbs: number;
-      fat: number;
-      fiber: number;
-      diet_type?: string;
-      slot_type?: string;
-      add_to_library?: boolean;
-      serving_weight_g?: number;
-      combo_index?: number;
-    },
-  ) =>
-    apiClient
-      .post(`/doctor/patients/${patientId}/plan/meals/${date}/${mealType}/add`, body)
-      .then(r => r.data),
-
-  // Add a note to a specific meal slot in a patient's active plan
-  addMealNote: (patientId: number, meal_date: string, meal_type: string, note: string) =>
-    apiClient
-      .post(`/doctor/patients/${patientId}/plan/notes`, { meal_date, meal_type, note })
       .then(r => r.data),
 
   // Visit recording. token_2 is REQUIRED by the endpoint (RecordVisitRequest,
@@ -648,26 +582,8 @@ export const doctorApi = {
   getPendingRenewals: () =>
     apiClient.get<PendingRenewalItem[]>('/doctor/pending-renewals').then(r => r.data),
 
-  // Two Gemini nutrition routes exist and BOTH are live — do not treat either as dead:
-  //   /doctor/recipes/estimate — field `dish_name`, rate-limited 10/hour. Used here
-  //     and by pages/doctor/Recipes.tsx.
-  //   /doctor/recipes/lookup   — field `food_name`, no rate limit. Used by its own
-  //     local helper in patient-tabs/PlanTab.tsx.
-  // An earlier note here claimed /recipes/lookup did not exist and that `food_name`
-  // was a wrong field name. Both claims were incorrect: the route is defined at
-  // app/routers/doctor.py:2650 and its RecipeLookupRequest declares `food_name`.
-  // This function deliberately uses /recipes/estimate; PlanTab's caller is not a bug.
-  fetchNutritionFromGemini: (dishName: string) =>
-    apiClient
-      .post<{
-        dish_name: string;
-        calories: string;
-        protein: string;
-        carbs: string;
-        fat: string;
-        fiber: string;
-      }>('/doctor/recipes/estimate', { dish_name: dishName })
-      .then(r => r.data),
+  estimateNutrition: (dishName: string) =>
+    apiClient.post<NutritionEstimate>('/doctor/recipes/estimate', { dish_name: dishName }).then(r => r.data),
 
   // Meal config
   getMealConfig: (patientId: number) =>
@@ -698,11 +614,11 @@ export const doctorApi = {
   getWeeklyPlan: (patientId: number) =>
     apiClient.get<WeeklyPlanResponse>(`/doctor/patients/${patientId}/weekly-plan`).then(r => r.data),
 
-  approveWeeklyPlan: (patientId: number) =>
-    apiClient.post(`/doctor/patients/${patientId}/weekly-plan/approve`, {}).then(r => r.data),
+  approveWeeklyPlan: (patientId: number, override_reason?: string) =>
+    apiClient.post(`/doctor/patients/${patientId}/weekly-plan/approve`, { override_reason }).then(r => r.data),
 
   swapCombo: (patientId: number, comboId: number) =>
-    apiClient.post(`/doctor/patients/${patientId}/weekly-plan/combos/${comboId}/swap`).then(r => r.data),
+    apiClient.post(`/doctor/patients/${patientId}/weekly-plan/combos/${comboId}/swap`, {}).then(r => r.data),
 
   getWeeklySummary: (patientId: number, weekStart?: string) =>
     apiClient.get<WeeklySummaryData>(

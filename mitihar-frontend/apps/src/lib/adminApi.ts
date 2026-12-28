@@ -93,6 +93,8 @@ export interface FoodAdminView {
   is_verified: boolean;
   cal_per_serving: number;
   created_at: string;
+  ingredients: string[];
+  contains: string[] | null;   // null = nobody has said
 }
 
 export interface BillingDoctor {
@@ -178,10 +180,14 @@ export const adminApi = {
     apiClient.delete(`/admin/patients/${id}/hard-delete`).then(r => r.data),
 
   // ── Food database ──────────────────────────────────────────────────────────
-  listFood: (params: { source?: string; is_verified?: boolean; page?: number; page_size?: number }) =>
+  listFood: (params: { source?: string; is_verified?: boolean; search?: string; page?: number; page_size?: number }) =>
     apiClient
       .get<FoodAdminView[]>('/admin/food', { params: { page: 1, page_size: 50, ...params } })
       .then(r => r.data),
+
+  // Dishes doctors sent for everyone to use. A doctor's private recipes don't need approval.
+  listPendingFood: () =>
+    adminApi.listFood({ source: 'doctor_global', is_verified: false, page_size: 100 }),
 
   approveFood: (id: number) =>
     apiClient.patch(`/admin/food/${id}/approve`).then(r => r.data),

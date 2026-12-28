@@ -413,8 +413,8 @@ r = httpx.post(f"{BASE}/doctor/recipes", headers=hdr(doctor_token), json={
     "diet_type": "Vegetarian",
     "meal_time_tags": ["Lunch", "Dinner"],
     "serving_weight_g": 250.0,
-    "ingredients": [{"name": "Toor Dal", "quantity": "80", "unit": "g"}],
-    "region_tags": ["North"]
+    "contains": [],
+    "ingredients": [{"name": "Toor Dal", "amount_g": 80}],
 })
 check("POST /doctor/recipes creates recipe (201)", r.status_code == 201, r.text)
 if r.status_code == 201:

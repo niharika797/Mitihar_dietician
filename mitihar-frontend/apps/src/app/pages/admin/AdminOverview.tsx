@@ -54,7 +54,7 @@ export function AdminOverview() {
 
   const { data: pendingFood = [] } = useQuery({
     queryKey: aqk.pendingFood(),
-    queryFn: () => adminApi.listFood({ source: 'doctor_global', is_verified: false, page_size: 100 }),
+    queryFn: adminApi.listPendingFood,
     staleTime: 60_000,
   });
 
