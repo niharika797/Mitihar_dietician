@@ -22,7 +22,7 @@ export const aqk = {
 // ── Doctor query keys ─────────────────────────────────────────────────────────
 export const qk = {
   dashboard:       () => ['doctor', 'dashboard'] as const,
-  patients:        (page: number, search: string) => ['doctor', 'patients', page, search] as const,
+  patients:        (page: number, search: string, waitingFor?: string) => ['doctor', 'patients', page, search, waitingFor] as const,
   patient:         (id: number) => ['doctor', 'patient', id] as const,
   patientPlan:     (id: number) => ['doctor', 'patient', id, 'plan'] as const,
   patientLogs:     (id: number, days: number) => ['doctor', 'patient', id, 'logs', days] as const,

@@ -18,6 +18,7 @@ export interface DoctorAdminView {
   city: string | null;
   is_active: boolean;
   created_at: string;
+  patient_count: number | null;   // only in the list
 }
 
 // DoctorDetailView removed — it extended DoctorAdminView but was never

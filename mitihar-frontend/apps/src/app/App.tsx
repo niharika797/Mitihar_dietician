@@ -9,17 +9,18 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
+      {/* The offset keeps it above the phone's bottom navigation. */}
       <Toaster
-        position="bottom-right"
+        position="bottom-center"
+        mobileOffset={{ bottom: 92 }}
         toastOptions={{
           style: {
-            fontFamily: 'Inter, system-ui, sans-serif',
-            fontSize: '14px',
-            borderRadius: '8px',
-            border: '1px solid #E5E7EB',
-          },
-          classNames: {
-            success: 'text-[#15803d]',
+            fontFamily: 'var(--font-sans)',
+            fontSize: '15px',
+            borderRadius: '14px',
+            background: '#10282B',
+            color: '#fff',
+            border: '1px solid rgb(255 255 255 / 0.14)',
           },
         }}
       />

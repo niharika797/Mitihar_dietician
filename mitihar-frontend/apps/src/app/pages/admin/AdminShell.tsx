@@ -1,75 +1,34 @@
-import React, { useState, useEffect } from 'react';
-import { Outlet, useLocation } from 'react-router';
+import React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Sidebar } from '../../components/layout/Sidebar';
-import { TopBar } from '../../components/layout/TopBar';
-import { CommandPalette } from '../../components/layout/CommandPalette';
+import { ClipboardCheck, House, ReceiptIndianRupee, ScrollText, Stethoscope, Users, Utensils } from 'lucide-react';
+import { Shell } from '../../components/layout/Shell';
 import { useAuthStore } from '../../../stores/authStore';
 import { adminApi } from '../../../lib/adminApi';
 import { aqk } from '../../../lib/queryKeys';
 
-function getBreadcrumbs(pathname: string) {
-  const map: Record<string, { label: string }[]> = {
-    '/admin/overview':      [{ label: 'Admin' }, { label: 'Overview' }],
-    '/admin/doctors':       [{ label: 'Admin' }, { label: 'Doctors' }],
-    '/admin/patients':      [{ label: 'Admin' }, { label: 'Patients' }],
-    '/admin/food-database': [{ label: 'Admin' }, { label: 'Food Database' }],
-    '/admin/data-review':   [{ label: 'Admin' }, { label: 'Data Review' }],
-    '/admin/billing':       [{ label: 'Admin' }, { label: 'Codes & Consultations' }],
-    '/admin/audit-logs':    [{ label: 'Admin' }, { label: 'Audit Logs' }],
-    '/admin/settings':      [{ label: 'Admin' }, { label: 'Settings' }],
-  };
-  return map[pathname] ?? [{ label: 'Admin' }];
-}
-
 export function AdminShell() {
-  const [cmdOpen, setCmdOpen] = useState(false);
-  const location = useLocation();
-  const { user_name } = useAuthStore();
+  const userName = useAuthStore(s => s.user_name) ?? 'Admin';
 
-  // Pending food badge — count doctor-submitted unverified items
-  const { data: pendingFoodItems = [] } = useQuery({
+  // Dishes doctors sent for everyone to use
+  const { data: pendingFood = [] } = useQuery({
     queryKey: aqk.pendingFood(),
     queryFn: adminApi.listPendingFood,
     staleTime: 3 * 60 * 1000,
   });
-  const pendingFoodCount = pendingFoodItems.length;
-
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
-        e.preventDefault();
-        setCmdOpen(prev => !prev);
-      }
-    };
-    document.addEventListener('keydown', handler);
-    return () => document.removeEventListener('keydown', handler);
-  }, []);
-
-  const adminName  = user_name ?? 'Admin';
-  const adminRole  = 'admin';
 
   return (
-    <div className="flex h-screen overflow-hidden bg-[#F9FAFB]">
-      <Sidebar
-        role="admin"
-        userName={adminName}
-        userRole={adminRole}
-        pendingFoodCount={pendingFoodCount}
-      />
-      <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
-        <TopBar
-          breadcrumbs={getBreadcrumbs(location.pathname)}
-          notifications={[]}
-          userName={adminName}
-          userRole={adminRole}
-          onSearchOpen={() => setCmdOpen(true)}
-        />
-        <main className="flex-1 overflow-y-auto">
-          <Outlet />
-        </main>
-      </div>
-      <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} role="admin" />
-    </div>
+    <Shell
+      role="admin"
+      userName={userName}
+      items={[
+        { label: 'Overview', to: '/admin/overview', icon: House },
+        { label: 'Doctors', to: '/admin/doctors', icon: Stethoscope },
+        { label: 'Patients', to: '/admin/patients', icon: Users },
+        { label: 'Food list', to: '/admin/food-database', icon: Utensils, badge: pendingFood.length },
+        { label: 'Corrections', to: '/admin/data-review', icon: ClipboardCheck },
+        { label: 'Visits and codes', to: '/admin/billing', icon: ReceiptIndianRupee },
+        { label: 'Activity log', to: '/admin/audit-logs', icon: ScrollText },
+      ]}
+    />
   );
 }

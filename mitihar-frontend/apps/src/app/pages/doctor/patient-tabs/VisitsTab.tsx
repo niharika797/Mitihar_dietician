@@ -111,7 +111,6 @@ export function VisitsTab({ patientId, patientName }: VisitsTabProps) {
 
           <Button
             variant="primary"
-            size="lg"
             onClick={() => recordMut.mutate()}
             /* min 5 chars mirrors RecordVisitRequest.min_length — blocks a
                guaranteed 422 rather than round-tripping to find out. */
@@ -156,7 +155,6 @@ export function VisitsTab({ patientId, patientName }: VisitsTabProps) {
 
             <Button
               variant="outline"
-              size="lg"
               onClick={() => flagMut.mutate()}
               /* Mirrors the server rule: "other" requires a note. */
               disabled={flagMut.isPending || flagNeedsNote}

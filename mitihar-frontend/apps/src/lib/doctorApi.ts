@@ -36,6 +36,10 @@ export interface PatientSummary {
   renewal_requested: boolean;
   renewal_requested_at: string | null;
   expiring_soon: boolean;
+  // Filled in by the list and detail endpoints
+  daily_calorie_target: number | null;
+  last_food_log: string | null;                 // YYYY-MM-DD
+  plan_status: 'draft' | 'approved' | null;     // null = no active plan
 }
 
 
@@ -108,6 +112,8 @@ export interface PendingRenewalItem {
   token_1_expiry: string | null;
 }
 
+
+export type WaitingFor = 'plan' | 'renewal';
 
 export interface PaginatedPatients {
   patients: PatientSummary[];
@@ -212,6 +218,7 @@ export interface FoodItemSummary {
   prefer_tags: string[];
   source: string;
   is_verified: boolean;
+  contains?: string[] | null;   // null = nobody has said
   image_url: string | null;
 }
 
@@ -394,10 +401,10 @@ export const doctorApi = {
     apiClient.patch<{ message: string; completed_at: string }>('/doctor/tour-complete').then(r => r.data),
 
   // Patients
-  listPatients: (page: number, search: string) =>
+  listPatients: (page: number, search: string, waiting_for?: WaitingFor) =>
     apiClient
       .get<PaginatedPatients>('/doctor/patients', {
-        params: { page, page_size: 10, ...(search.trim() ? { search: search.trim() } : {}) },
+        params: { page, page_size: 10, ...(search.trim() ? { search: search.trim() } : {}), waiting_for },
       })
       .then(r => r.data),
 
@@ -474,7 +481,7 @@ export const doctorApi = {
       .then(r => r.data.patients),
 
   // Recipes
-  browseRecipes: (params: { search?: string; meal_time?: string; is_verified?: boolean; page?: number }) =>
+  browseRecipes: (params: { search?: string; meal_time?: string; diet_type?: string; without?: string; is_verified?: boolean; page?: number }) =>
     apiClient
       .get<FoodItemSummary[]>('/doctor/recipes', {
         params: { page_size: 20, page: 1, ...params },
