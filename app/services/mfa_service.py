@@ -7,12 +7,15 @@ Usage pattern:
               → store secret on user row (not yet enabled)
               → return uri to client (client renders QR code)
 
-  2. confirm: verify_totp(secret, code)  →  True  →  set mfa_enabled=True
+  2. confirm: auth_service.use_totp(role, user, code)  →  True  →  set mfa_enabled=True
 
   3. login:   if mfa_enabled → issue partial token (role=mfa_pending_*)
               client POSTs partial_token + totp_code to /mfa-login
-              verify_totp → True → issue real JWT
+              use_totp → True → issue real JWT
 """
+
+import hmac
+import time
 
 import pyotp
 
@@ -34,12 +37,12 @@ def get_totp_uri(secret: str, email: str, issuer: str = "Mitihar") -> str:
     )
 
 
-def verify_totp(secret: str, code: str) -> bool:
+def matching_step(secret: str | None, code: str) -> int | None:
     """
-    Verify a 6-digit TOTP code against the stored secret.
-    valid_window=1 allows ±30 seconds of clock drift (one step either side).
-    Returns False if secret or code is falsy (never raises).
+    The 30-second time step this 6-digit code belongs to, or None if it is wrong.
+    Allows one step of clock drift either side. The caller stores the step so a code works only once.
     """
     if not secret or not code:
-        return False
-    return pyotp.TOTP(secret).verify(code.strip(), valid_window=1)
+        return None
+    totp, now = pyotp.TOTP(secret), int(time.time()) // 30
+    return next((s for s in (now, now - 1, now + 1) if hmac.compare_digest(totp.generate_otp(s), code.strip())), None)

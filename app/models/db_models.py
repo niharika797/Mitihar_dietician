@@ -145,6 +145,10 @@ class Doctor(Base):
     is_accepting: Mapped[bool | None] = mapped_column(Boolean, default=True)               # false = not taking new patients
     mfa_secret: Mapped[str | None] = mapped_column(String, nullable=True)
     mfa_enabled: Mapped[bool | None] = mapped_column(Boolean, default=False)
+    # Time step (30 s) of the last accepted code: a code works only once.
+    mfa_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Tokens issued before this are rejected, as for patients.
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # ── Login lockout (T1-6) ──────────────────────────────────────────────
     failed_login_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -174,6 +178,10 @@ class Admin(Base):
     name: Mapped[str] = mapped_column(String, nullable=False)
     mfa_secret: Mapped[str | None] = mapped_column(String, nullable=True)
     mfa_enabled: Mapped[bool | None] = mapped_column(Boolean, default=False)
+    # Time step (30 s) of the last accepted code: a code works only once.
+    mfa_last_step: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Tokens issued before this are rejected, as for patients.
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     allowed_ips: Mapped[list | None] = mapped_column(JSONB, default=list)
     # ── Login lockout (T1-6) ──────────────────────────────────────────────
     failed_login_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

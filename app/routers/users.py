@@ -1,3 +1,4 @@
+import asyncio
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -44,6 +45,7 @@ async def update_user_profile(
 ):
     """Update current user profile. Auto-recalculates BMI/BMR/TDEE if weight or height changes."""
     data = update_data.model_dump(exclude_unset=True)
+    password = data.pop("current_password", None)
     if not data:
         return current_user
 
@@ -56,6 +58,9 @@ async def update_user_profile(
     mapped = {field_map.get(k, k): v for k, v in data.items() if v is not None or k in ("phone", "target_weight_kg")}
 
     if mapped.get("email", current_user.email) != current_user.email:
+        if not await asyncio.to_thread(verify_password, password or "", current_user.hashed_password):
+            raise HTTPException(status_code=400, detail="Enter your current password to change your email")
+        mapped["is_email_verified"] = False  # or Google sign-in would trust an address nobody has proved
         if await get_patient_by_email(session, mapped["email"]):
             raise HTTPException(status_code=409, detail="This email can't be used")
 

@@ -3,7 +3,7 @@ Core security module — JWT creation + three role-based FastAPI dependencies.
 
 Exports:
     create_access_token, verify_password, get_password_hash,
-    get_current_patient, get_current_doctor, get_current_admin
+    get_current_patient, get_current_doctor, get_current_admin, get_current_account
 """
 
 from datetime import datetime, timedelta, timezone
@@ -12,7 +12,6 @@ from typing import Optional
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 import bcrypt
 
@@ -128,56 +127,50 @@ def _decode_jwt(token: str) -> dict:
 # Role-based dependencies
 # ---------------------------------------------------------------------------
 
+async def _load_account(role: str, payload: dict, session: AsyncSession):
+    """
+    The account behind a decoded access token: found by id, so an email change or a re-used
+    address can't hand a token to someone else. Rejects deactivated accounts and tokens issued
+    before the last password change.
+    """
+    from ..models.db_models import Admin, Doctor, Patient  # avoid circular import
+
+    label = role.capitalize()
+    if payload.get("role") != role:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"{label} role required")
+
+    user_id = payload.get(f"{role}_id")
+    user = await session.get({"patient": Patient, "doctor": Doctor, "admin": Admin}[role], user_id) if user_id else None
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{label} not found")
+    if not user.is_active:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account deactivated")
+    if issued_before_password_change(payload, user):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token invalidated by password change. Please log in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
+def issued_before_password_change(payload: dict, user) -> bool:
+    # Token times are whole seconds; a token issued right after the change must still count as new.
+    return user.password_changed_at is not None and payload.get("iat", 0) < int(user.password_changed_at.timestamp())
+
+
 async def get_current_patient(
     token: str = Depends(oauth2_scheme),
     session: AsyncSession = Depends(get_db),
 ):
-    """
-    Decode JWT → verify role==patient → check is_active → optional email-verification gate
-    → reject tokens issued before the last password reset (stateless session invalidation).
-    Subscription enforcement is handled by SubscriptionCheckMiddleware, not here.
-    """
-    from ..models.db_models import Patient  # avoid circular import
-    from datetime import timezone
-
-    payload = _decode_jwt(token)
-
-    if payload.get("role") != "patient":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Patient role required",
-        )
-
-    email: str = payload["sub"]
-    result = await session.execute(select(Patient).where(Patient.email == email))
-    patient = result.scalars().first()
-
-    if patient is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
-    if not patient.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account deactivated")
-
+    """Subscription enforcement is handled by SubscriptionCheckMiddleware, not here."""
+    patient = await _load_account("patient", _decode_jwt(token), session)
     # T1-5: Email verification gate (only enforced when flag is True)
     if settings.REQUIRE_EMAIL_VERIFICATION and not patient.is_email_verified:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Email not verified. Check your inbox or request a new verification link.",
         )
-
-    # T1-7: Stateless session invalidation — reject tokens issued before last password reset.
-    # Protects against a session thief continuing to use a stolen token after a password change.
-    if patient.password_changed_at is not None:
-        token_iat = payload.get("iat", 0)
-        changed_at_ts = patient.password_changed_at.replace(tzinfo=timezone.utc).timestamp() \
-            if patient.password_changed_at.tzinfo is None \
-            else patient.password_changed_at.timestamp()
-        if token_iat < changed_at_ts:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token invalidated by password change. Please log in again.",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
     return patient
 
 
@@ -185,51 +178,23 @@ async def get_current_doctor(
     token: str = Depends(oauth2_scheme),
     session: AsyncSession = Depends(get_db),
 ):
-    """Decode JWT → verify role==doctor → check is_active."""
-    from ..models.db_models import Doctor
-
-    payload = _decode_jwt(token)
-
-    if payload.get("role") != "doctor":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Doctor role required",
-        )
-
-    email: str = payload["sub"]
-    result = await session.execute(select(Doctor).where(Doctor.email == email))
-    doctor = result.scalars().first()
-
-    if doctor is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Doctor not found")
-    if not doctor.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account deactivated")
-
-    return doctor
+    return await _load_account("doctor", _decode_jwt(token), session)
 
 
 async def get_current_admin(
     token: str = Depends(oauth2_scheme),
     session: AsyncSession = Depends(get_db),
 ):
-    """Decode JWT → verify role==admin → check is_active."""
-    from ..models.db_models import Admin
+    return await _load_account("admin", _decode_jwt(token), session)
 
+
+async def get_current_account(
+    token: str = Depends(oauth2_scheme),
+    session: AsyncSession = Depends(get_db),
+):
+    """(role, account) for routes that every role uses."""
     payload = _decode_jwt(token)
-
-    if payload.get("role") != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin role required",
-        )
-
-    email: str = payload["sub"]
-    result = await session.execute(select(Admin).where(Admin.email == email))
-    admin = result.scalars().first()
-
-    if admin is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Admin not found")
-    if not admin.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account deactivated")
-
-    return admin
+    role = payload.get("role")
+    if role not in ("patient", "doctor", "admin"):  # e.g. the partial token between password and MFA code
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not allowed")
+    return role, await _load_account(role, payload, session)

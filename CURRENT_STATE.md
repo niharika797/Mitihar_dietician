@@ -1,18 +1,18 @@
-# Current State
+# Current state (2026-12-28)
 
-_Last updated: 2026-12-28. Overwritten each session, no history here. Full narrative in docs/BUILD_TRACKER_ARCHIVE.md._
+Branch `fix/audit-2026-12`, local only, not pushed. Work list: `AUDIT.md` (local, never commit). Step 6 of 11 is in progress.
 
-## Done this session
-- Patient app redesigned: splash (locked, no more changes), Home, Meals, meal details, Progress with a scrolling weight wheel, pantry, shopping list, your doctor, find a doctor, enter a code, notifications, all of Profile.
-- Development build runs on two Android phones through Metro. JS changes need no rebuild.
-- All of it is uncommitted on `main`. Type check: 7 old errors, none new.
-
-## Blockers / pending
-- `docs/planning/ISSUES_AFTER_REDESIGN.md` lists every known bug, limit and unchecked item. Start with P1 to P3 (security and privacy).
-- P1: `forgot_password` in `app/routers/auth.py` logs a working reset link and sends no email.
-- Not tested for real: saving a weight or profile, doctor request, activation, log out, account deletion, iOS.
-- Old look remains on login, register, onboarding, plan history and the `log/*` screens.
-- Carried over from 2026-09-11, not rechecked: `AUDIT_REPORT.md` findings.
-
-## Next action
-Fix P1, then S1 to S5 (wrong calories, streak and macros), then the rest of the issues note.
+- Done: allergy and condition safety, food data corrections, doctor recipe entry, and the sign-in part of step 6
+  (CR-06, MA-38 to MA-43, MA-47 server side, MA-50, MI-05 except the sign-up 409, MI-06, MI-65; links are never logged).
+- Database head: `d5f9b3e7ca24`, applied to `mityahar_db` and `mityahar_test`. Backup: `mityahar_backup_20261228`.
+- Next in step 6, billing: one start/extend helper and one "cycle at date" lookup (MA-57, 58, 60 to 64, MI-09, 11, 66);
+  never send `token_2` to doctors (MA-59).
+- Then privacy: one erase service for self-delete, admin erase and hard delete (MA-51, MI-08), Google users delete with a
+  fresh sign-in (MA-52), audit log on doctor patient routes (MA-56), doctor name in the profile (MI-76).
+- Then platform: proxy address and limiter fallback (MA-44, MI-04), docs, HSTS, admin IP check (MI-01 to 03), error texts,
+  recipe visibility and paging (MI-07, 13, 22, 23).
+- Not wired in the dashboard yet: `GET /auth/me` (MFA state), `POST /auth/change-password`. The patient app must show a
+  message when Google sign-in returns `password_removed`.
+- After that: steps 7 to 11 (plan leftovers, dashboard and app fixes, scripts/CI/dependencies, browser checks, final checks).
+- On hold: planned features (PL items, MI-24, MI-74, email sending) and everything on GCP.
+- Checks: `tests/test_account_security_db.py` (needs `mityahar_test`), `tests/full_backend_test.py`, security suite, pytest.

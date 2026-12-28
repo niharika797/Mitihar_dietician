@@ -12,8 +12,10 @@ Backward-compatible: accounts with mfa_enabled=False go through exactly the same
 code path as before — no change to the token structure they receive.
 """
 
+import asyncio
 import logging
-from datetime import timedelta, timezone
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -30,15 +32,19 @@ from ..core.clock import age_on
 from ..core.config import settings
 from ..core.database import get_db
 from ..core.limiter import hit_key_limit, limiter
-from ..core.security import create_access_token, get_current_patient, get_current_doctor, get_current_admin, verify_password, get_password_hash
+from ..core.security import (
+    create_access_token, get_current_account, get_current_admin, get_current_doctor, get_current_patient,
+    get_password_hash, issued_before_password_change, verify_password,
+)
 from ..models.db_models import Doctor, Patient, Admin
 from ..schemas.user import UserCreate
 from ..services.audit_service import log_action
-from ..services.mfa_service import generate_mfa_secret, get_totp_uri, verify_totp
+from ..services.auth_service import check_password_login, clear_failures, google_identity, use_totp
+from ..services.mfa_service import generate_mfa_secret, get_totp_uri
 from ..services.refresh_token_service import (
     RefreshRejected, claim as claim_refresh, issue_tokens, revoke_family_of, revoke_user,
 )
-from ..services.user_service import create_patient, get_patient_by_email
+from ..services.user_service import create_patient
 
 router = APIRouter()
 
@@ -76,6 +82,13 @@ def _admin_token_data(admin) -> dict:
     }
 
 
+_ACCOUNTS = {
+    "patient": (Patient, _patient_token_data),
+    "doctor": (Doctor, _doctor_token_data),
+    "admin": (Admin, _admin_token_data),
+}
+
+
 async def _issue_tokens(data: dict, session: Optional[AsyncSession] = None, family_id: Optional[str] = None) -> dict:
     """
     Issue access + refresh token pair and record the refresh token (see refresh_token_service).
@@ -85,6 +98,35 @@ async def _issue_tokens(data: dict, session: Optional[AsyncSession] = None, fami
     by _decode_jwt() so it cannot be used to access protected endpoints.
     """
     return await issue_tokens(data, session=session, family_id=family_id)
+
+
+def _token_response(role: str, tokens: dict, response: Response) -> dict:
+    """Patients keep the refresh token in the app; doctors and admins get it as an HttpOnly cookie."""
+    if role == "patient":
+        return tokens
+    # SameSite=None required for cross-origin dashboard (Firebase Hosting
+    # + Cloud Run). No CSRF token exists on /refresh or /logout — this is
+    # safe ONLY because all business endpoints authenticate via Bearer
+    # header, not this cookie. If any future endpoint accepts this cookie
+    # alone for a mutating action, CSRF protection must be added first.
+    response.set_cookie(
+        key="refresh_token",
+        value=tokens["refresh_token"],
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite="none",
+        max_age=settings.REFRESH_TOKEN_EXPIRE_MINUTES * 60,
+        path="/api/v1/auth",
+    )
+    return {"access_token": tokens["access_token"], "token_type": "bearer"}
+
+
+async def _set_password(session: AsyncSession, role: str, user, new_password: str) -> None:
+    """Change the password and sign the account out everywhere. Caller commits."""
+    user.hashed_password = await asyncio.to_thread(get_password_hash, new_password)
+    user.password_changed_at = datetime.now(timezone.utc)
+    await session.flush()
+    await revoke_user(session, role, user.id)
 
 
 def _issue_partial_token(role_pending: str, user_id: int, email: str) -> str:
@@ -166,13 +208,8 @@ async def register(
         raise HTTPException(status_code=400, detail=str(e))
 
     # Issue email verification token immediately after registration
-    verification_token = await _create_email_verification_token(session, patient_id)
-    # TODO (Phase 7): send real email — for now log the link for dev testing
-    import logging as _logging
-    _logging.getLogger(__name__).info(
-        f"[DEV] Email verification link for new patient: "
-        f"/api/v1/auth/verify-email?token={verification_token}"
-    )
+    await _create_email_verification_token(session, patient_id)
+    # TODO (Phase 7): send real email. Never log the link: it signs in as the patient.
 
     if doctor_code:
         now = datetime.now(_tz.utc)
@@ -249,75 +286,10 @@ async def login(
     Patient login — returns JWT tokens. Refresh token is returned in body for mobile SecureStore.
     Limits: 30 per 15 min per IP (shared mobile / clinic IPs) and 10 per 15 min per email.
     """
-    import asyncio
-    from datetime import datetime, timezone, timedelta
-    from sqlalchemy import update as _sa_update
-    from ..core.database import AsyncSessionLocal
-
-    hit_key_limit("login", form_data.username, "10/15 minutes")
-
-    # Phase 1: Read — single fetch; connection released before bcrypt runs
-    async with AsyncSessionLocal() as rs:
-        result = await rs.execute(select(Patient).where(Patient.email == form_data.username))
-        raw_patient = result.scalars().first()
-
-    if raw_patient is not None and raw_patient.locked_until:
-        locked = raw_patient.locked_until.replace(tzinfo=timezone.utc) \
-            if raw_patient.locked_until.tzinfo is None else raw_patient.locked_until
-        if datetime.now(timezone.utc) < locked:
-            raise HTTPException(
-                status_code=423,
-                detail="Account temporarily locked due to too many failed login attempts. Try again later.",
-            )
-
-    # Phase 2: bcrypt in threadpool — event loop unblocked, no DB connection held
-    # (short-circuits, skipping the thread hop entirely, when raw_patient is None)
-    is_valid = raw_patient is not None and await asyncio.to_thread(
-        verify_password, form_data.password, raw_patient.hashed_password
-    )
-
-    if raw_patient is None or not is_valid:
-        # Phase 3 (failure): Write — minimal session for counter update only
-        async with AsyncSessionLocal() as ws:
-            if raw_patient is not None:
-                attempts = (raw_patient.failed_login_attempts or 0) + 1
-                lock_until = datetime.now(timezone.utc) + timedelta(minutes=15) if attempts >= 10 else None
-                await ws.execute(
-                    _sa_update(Patient)
-                    .where(Patient.id == raw_patient.id)
-                    .values(failed_login_attempts=attempts, locked_until=lock_until)
-                )
-                await ws.commit()
-        logger.warning(
-            "login_failed role=patient email=%s ip=%s",
-            form_data.username,
-            request.client.host if request.client else "unknown",
-        )
-        raise HTTPException(
-            status_code=401,
-            detail="Incorrect username or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # Phase 3 (success): Write — minimal session for counter update only
-    async with AsyncSessionLocal() as ws:
-        if not raw_patient.is_active:
-            raise HTTPException(status_code=403, detail="Account deactivated")
-        await ws.execute(
-            _sa_update(Patient)
-            .where(Patient.id == raw_patient.id)
-            .values(failed_login_attempts=0, locked_until=None)
-        )
-        await ws.commit()
-
-    logger.info(
-        "login_success role=patient user_id=%s email=%s ip=%s",
-        raw_patient.id,
-        raw_patient.email,
-        request.client.host if request.client else "unknown",
-    )
-    tokens = await _issue_tokens(_patient_token_data(raw_patient))
-    return {"access_token": tokens["access_token"], "refresh_token": tokens["refresh_token"], "token_type": "bearer"}
+    patient = await check_password_login("patient", form_data.username, form_data.password)
+    await clear_failures("patient", patient.id)
+    logger.info("login_success role=patient user_id=%s", patient.id)
+    return await _issue_tokens(_patient_token_data(patient))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -330,95 +302,18 @@ async def admin_login(
     request: Request,
     response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
-    session: AsyncSession = Depends(get_db),
 ):
     """
     Admin login — email + password.
     If mfa_enabled=False → full JWT immediately.
     If mfa_enabled=True  → partial token (5 min); client must call /admin/mfa-login.
     """
-    from ..models.db_models import Admin as AdminModel
-    from datetime import datetime, timezone, timedelta
-    from sqlalchemy import update as _sa_update
-
-    hit_key_limit("admin-login", form_data.username, "10/15 minutes")
-
-    result = await session.execute(
-        select(AdminModel).where(AdminModel.email == form_data.username)
-    )
-    admin = result.scalars().first()
-
-    # Check lockout before running bcrypt
-    if admin and admin.locked_until:
-        locked = admin.locked_until if admin.locked_until.tzinfo else \
-            admin.locked_until.replace(tzinfo=timezone.utc)
-        if datetime.now(timezone.utc) < locked:
-            raise HTTPException(
-                status_code=423,
-                detail="Account temporarily locked due to too many failed login attempts. Try again later.",
-            )
-
-    if admin is None or not verify_password(form_data.password, admin.hashed_password):
-        if admin:
-            attempts = (admin.failed_login_attempts or 0) + 1
-            lock_until = datetime.now(timezone.utc) + timedelta(minutes=15) if attempts >= 10 else None
-            await session.execute(
-                _sa_update(AdminModel)
-                .where(AdminModel.id == admin.id)
-                .values(failed_login_attempts=attempts, locked_until=lock_until)
-            )
-            await session.flush()
-        logger.warning(
-            "login_failed role=admin email=%s ip=%s",
-            form_data.username,
-            request.client.host if request.client else "unknown",
-        )
-        raise HTTPException(
-            status_code=401,
-            detail="Incorrect email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    if not admin.is_active:
-        raise HTTPException(status_code=403, detail="Account deactivated")
-
-    # Success — reset lockout counter
-    await session.execute(
-        _sa_update(AdminModel).where(AdminModel.id == admin.id)
-        .values(failed_login_attempts=0, locked_until=None)
-    )
-
+    admin = await check_password_login("admin", form_data.username, form_data.password)
     if admin.mfa_enabled:
-        partial = _issue_partial_token("mfa_pending_admin", admin.id, admin.email)
-        logger.info(
-            "login_success role=admin mfa_step=1 user_id=%s email=%s ip=%s",
-            admin.id,
-            admin.email,
-            request.client.host if request.client else "unknown",
-        )
-        return {"mfa_required": True, "partial_token": partial}
-
-    logger.info(
-        "login_success role=admin user_id=%s email=%s ip=%s",
-        admin.id,
-        admin.email,
-        request.client.host if request.client else "unknown",
-    )
-    tokens = await _issue_tokens(_admin_token_data(admin), session=session)
-    # SameSite=None required for cross-origin dashboard (Firebase Hosting
-    # + Cloud Run). No CSRF token exists on /refresh or /logout — this is
-    # safe ONLY because all business endpoints authenticate via Bearer
-    # header, not this cookie. If any future endpoint accepts this cookie
-    # alone for a mutating action, CSRF protection must be added first.
-    response.set_cookie(
-        key="refresh_token",
-        value=tokens["refresh_token"],
-        httponly=True,
-        secure=settings.COOKIE_SECURE,
-        samesite="none",
-        max_age=settings.REFRESH_TOKEN_EXPIRE_MINUTES * 60,
-        path="/api/v1/auth",
-    )
-    return {"access_token": tokens["access_token"], "token_type": "bearer"}
+        return {"mfa_required": True, "partial_token": _issue_partial_token("mfa_pending_admin", admin.id, admin.email)}
+    await clear_failures("admin", admin.id)
+    logger.info("login_success role=admin user_id=%s", admin.id)
+    return _token_response("admin", await _issue_tokens(_admin_token_data(admin)), response)
 
 
 class MFALoginRequest(BaseModel):
@@ -430,6 +325,7 @@ class MFALoginRequest(BaseModel):
 @limiter.limit("10/minute")
 async def admin_mfa_login(
     request: Request,
+    response: Response,
     body: MFALoginRequest,
     session: AsyncSession = Depends(get_db),
 ):
@@ -454,10 +350,11 @@ async def admin_mfa_login(
     if admin.mfa_secret is None:
         raise HTTPException(status_code=401, detail="MFA not configured for this account")
 
-    if not verify_totp(admin.mfa_secret, body.totp_code):
+    if not await use_totp("admin", admin, body.totp_code):
         raise HTTPException(status_code=401, detail="Invalid or expired TOTP code")
 
-    return await _issue_tokens(_admin_token_data(admin), session=session)
+    await clear_failures("admin", admin.id)
+    return _token_response("admin", await _issue_tokens(_admin_token_data(admin), session=session), response)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -474,6 +371,8 @@ async def admin_mfa_setup(
     Returns an otpauth:// URI — client renders it as a QR code.
     MFA is NOT enabled yet; call /admin/mfa-confirm after scanning.
     """
+    if admin.mfa_enabled:  # a new secret would lock the owner out, or let a stolen session replace theirs
+        raise HTTPException(status_code=409, detail="MFA is already on. Turn it off with a code first.")
     secret = generate_mfa_secret()
     uri = get_totp_uri(secret, admin.email)
 
@@ -505,7 +404,7 @@ async def admin_mfa_confirm(
     if not admin.mfa_secret:
         raise HTTPException(status_code=400, detail="Run /admin/mfa-setup first")
 
-    if not verify_totp(admin.mfa_secret, body.totp_code):
+    if not await use_totp("admin", admin, body.totp_code):
         raise HTTPException(status_code=400, detail="Invalid TOTP code — try again")
 
     admin.mfa_enabled = True
@@ -523,8 +422,8 @@ async def admin_mfa_disable(
     if not admin.mfa_enabled:
         raise HTTPException(status_code=400, detail="MFA is not enabled")
 
-    if admin.mfa_secret is None or not verify_totp(admin.mfa_secret, body.totp_code):
-        raise HTTPException(status_code=401, detail="Invalid TOTP code")
+    if not await use_totp("admin", admin, body.totp_code):
+        raise HTTPException(status_code=400, detail="Invalid TOTP code")
 
     admin.mfa_enabled = False
     admin.mfa_secret = None
@@ -537,6 +436,7 @@ async def admin_mfa_disable(
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.post("/refresh")
+@limiter.limit("60/minute")
 async def refresh_token(
     request: Request,
     response: Response,
@@ -585,30 +485,16 @@ async def refresh_token(
         raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
 
     # Who is this? Also re-checks that the account may still sign in.
-    if role == "doctor":
-        result = await session.execute(select(Doctor).where(Doctor.email == email))
-        doctor = result.scalars().first()
-        if not doctor or not doctor.is_active:
-            raise HTTPException(status_code=401, detail="Doctor account not found")
-        data = _doctor_token_data(doctor)
-    elif role == "admin":
-        from ..models.db_models import Admin as AdminModel
-        result = await session.execute(select(AdminModel).where(AdminModel.email == email))
-        admin = result.scalars().first()
-        if not admin or not admin.is_active:
-            raise HTTPException(status_code=401, detail="Admin account not found")
-        data = _admin_token_data(admin)
-    else:
-        patient = await get_patient_by_email(session, email)
-        if not patient or not patient.is_active:
-            raise HTTPException(status_code=401, detail="Patient not found")
-        changed = patient.password_changed_at
-        if changed is not None:
-            if changed.tzinfo is None:
-                changed = changed.replace(tzinfo=timezone.utc)
-            if payload.get("iat", 0) < changed.timestamp():
-                raise HTTPException(status_code=401, detail="Session expired after a password change. Please log in again.")
-        data = _patient_token_data(patient)
+    if role not in _ACCOUNTS:
+        raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
+    model, token_data = _ACCOUNTS[role]
+    user_id = payload.get(f"{role}_id")
+    user = await session.get(model, user_id) if user_id else None
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=401, detail="Account not found")
+    if issued_before_password_change(payload, user):
+        raise HTTPException(status_code=401, detail="Session expired after a password change. Please log in again.")
+    data = token_data(user)
 
     if outcome == "grace":
         # Repeat of a token used a moment ago (two tabs, a retry): hand out an access token only.
@@ -619,20 +505,7 @@ async def refresh_token(
         return {"access_token": access, "token_type": "bearer"}
 
     tokens = await _issue_tokens(data, session=session, family_id=family)
-    if role in ("doctor", "admin"):
-        response.set_cookie(
-            key="refresh_token",
-            value=tokens["refresh_token"],
-            httponly=True,
-            secure=settings.COOKIE_SECURE,
-            samesite="none",
-            max_age=settings.REFRESH_TOKEN_EXPIRE_MINUTES * 60,
-            path="/api/v1/auth",
-        )
-        return {"access_token": tokens["access_token"], "token_type": "bearer"}
-
-    # Patient: the mobile app keeps the refresh token in SecureStore, so it comes back in the body.
-    return {"access_token": tokens["access_token"], "refresh_token": tokens["refresh_token"], "token_type": "bearer"}
+    return _token_response(role, tokens, response)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -656,27 +529,9 @@ async def google_verify(
     Client obtains ID token via Google SDK, sends it here.
     We verify signature + claims, upsert the patient, and return JWT.
     """
-    if not settings.GOOGLE_CLIENT_ID:
-        raise HTTPException(
-            status_code=501,
-            detail="Google Sign-In is not configured on this server",
-        )
-
-    from google.oauth2 import id_token as google_id_token
-    from google.auth.transport import requests as google_requests
-    from google.auth.exceptions import GoogleAuthError
-
-    try:
-        id_info = google_id_token.verify_oauth2_token(
-            body.id_token,
-            google_requests.Request(),
-            audience=settings.GOOGLE_CLIENT_ID,
-            clock_skew_in_seconds=10,
-        )
-    except GoogleAuthError as exc:
-        raise HTTPException(status_code=401, detail=f"Invalid Google ID token: {exc}")
-    except ValueError as exc:
-        raise HTTPException(status_code=401, detail=f"Malformed Google ID token: {exc}")
+    id_info = await google_identity(body.id_token)
+    if id_info is None:
+        raise HTTPException(status_code=401, detail="Google sign-in failed. Please try again.")
 
     google_sub: str = id_info["sub"]
     email: Optional[str] = id_info.get("email")
@@ -691,6 +546,7 @@ async def google_verify(
         )
 
     patient: Optional[Patient] = None
+    password_removed = False
 
     result = await session.execute(select(Patient).where(Patient.google_id == google_sub))
     patient = result.scalars().first()
@@ -706,6 +562,14 @@ async def google_verify(
         patient = result.scalars().first()
         if patient is not None:
             # Existing email-password account being linked to Google for the first time
+            if patient.google_id or not patient.is_active:
+                raise HTTPException(status_code=403, detail="This account can't be used with this Google sign-in. Contact support.")
+            if not patient.is_email_verified:
+                # Nobody proved they own this address, so someone else may have made the account and
+                # know its password. Only Google sign-in works from here on.
+                password_removed = True
+                await _set_password(session, "patient", patient, secrets.token_hex(32))
+                patient.fcm_token = None
             patient.google_id = google_sub
             patient.is_email_verified = True  # Google already verified this email
             patient.profile_picture_url = picture
@@ -717,12 +581,11 @@ async def google_verify(
                 status_code=400,
                 detail="You must accept the data collection policy to register.",
             )
-        import secrets as _secrets
         new_patient_id = await create_patient(
             session,
             data={
                 "email": email,
-                "password": _secrets.token_hex(32),
+                "password": secrets.token_hex(32),
                 "name": name,
                 "gender": "",
                 "height": 0,
@@ -740,7 +603,10 @@ async def google_verify(
         patient.profile_picture_url = picture
         await session.flush()
 
+    if not patient.is_active:
+        raise HTTPException(status_code=403, detail="Account deactivated")
     tokens = await _issue_tokens(_patient_token_data(patient), session=session)
+    tokens["password_removed"] = password_removed
     tokens["is_new_user"] = patient.height_cm == 0
     return tokens
 
@@ -761,99 +627,19 @@ async def doctor_login(
     If mfa_enabled=False → full JWT immediately.
     If mfa_enabled=True  → partial token (5 min); client must call /doctor/mfa-login.
     """
-    import asyncio
-    from datetime import datetime, timezone, timedelta
-    from sqlalchemy import update as _sa_update
-    from ..core.database import AsyncSessionLocal
-
-    hit_key_limit("doctor-login", form_data.username, "10/15 minutes")
-
-    # Phase 1: Read — fetch doctor; connection released before bcrypt runs
-    async with AsyncSessionLocal() as rs:
-        result = await rs.execute(select(Doctor).where(Doctor.email == form_data.username))
-        doctor = result.scalars().first()
-
-    if doctor is not None and doctor.locked_until:
-        locked = doctor.locked_until if doctor.locked_until.tzinfo else \
-            doctor.locked_until.replace(tzinfo=timezone.utc)
-        if datetime.now(timezone.utc) < locked:
-            raise HTTPException(
-                status_code=423,
-                detail="Account temporarily locked due to too many failed login attempts. Try again later.",
-            )
-
-    # Phase 2: bcrypt in threadpool — event loop unblocked, no DB connection held
-    # (short-circuits, skipping the thread hop entirely, when doctor is None)
-    is_valid = doctor is not None and await asyncio.to_thread(
-        verify_password, form_data.password, doctor.hashed_password
-    )
-
-    if doctor is None or not is_valid:
-        # Phase 3 (failure): Write — minimal session for counter update only
-        async with AsyncSessionLocal() as ws:
-            if doctor is not None:
-                attempts = (doctor.failed_login_attempts or 0) + 1
-                lock_until = datetime.now(timezone.utc) + timedelta(minutes=15) if attempts >= 10 else None
-                await ws.execute(
-                    _sa_update(Doctor)
-                    .where(Doctor.id == doctor.id)
-                    .values(failed_login_attempts=attempts, locked_until=lock_until)
-                )
-                await ws.commit()
-        logger.warning(
-            "login_failed role=doctor email=%s ip=%s",
-            form_data.username,
-            request.client.host if request.client else "unknown",
-        )
-        raise HTTPException(
-            status_code=401,
-            detail="Incorrect email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    # Phase 3 (success): Write — minimal session for counter update only
-    async with AsyncSessionLocal() as ws:
-        if not doctor.is_active:
-            raise HTTPException(status_code=403, detail="Account deactivated")
-        await ws.execute(
-            _sa_update(Doctor).where(Doctor.id == doctor.id)
-            .values(failed_login_attempts=0, locked_until=None)
-        )
-        await ws.commit()
-
+    doctor = await check_password_login("doctor", form_data.username, form_data.password)
     if doctor.mfa_enabled:
-        partial = _issue_partial_token("mfa_pending_doctor", doctor.id, doctor.email)
-        logger.info(
-            "login_success role=doctor mfa_step=1 user_id=%s email=%s ip=%s",
-            doctor.id,
-            doctor.email,
-            request.client.host if request.client else "unknown",
-        )
-        return {"mfa_required": True, "partial_token": partial}
-
-    logger.info(
-        "login_success role=doctor user_id=%s email=%s ip=%s",
-        doctor.id,
-        doctor.email,
-        request.client.host if request.client else "unknown",
-    )
-    tokens = await _issue_tokens(_doctor_token_data(doctor))
-    response.set_cookie(
-        key="refresh_token",
-        value=tokens["refresh_token"],
-        httponly=True,
-        secure=settings.COOKIE_SECURE,
-        samesite="none",
-        max_age=settings.REFRESH_TOKEN_EXPIRE_MINUTES * 60,
-        path="/api/v1/auth",
-    )
-    return {"access_token": tokens["access_token"], "token_type": "bearer"}
+        return {"mfa_required": True, "partial_token": _issue_partial_token("mfa_pending_doctor", doctor.id, doctor.email)}
+    await clear_failures("doctor", doctor.id)
+    logger.info("login_success role=doctor user_id=%s", doctor.id)
+    return _token_response("doctor", await _issue_tokens(_doctor_token_data(doctor)), response)
 
 
 @router.post("/doctor/mfa-login")
 @limiter.limit("10/minute")
 async def doctor_mfa_login(
     request: Request,
+    response: Response,
     body: MFALoginRequest,
     session: AsyncSession = Depends(get_db),
 ):
@@ -876,10 +662,11 @@ async def doctor_mfa_login(
     if doctor.mfa_secret is None:
         raise HTTPException(status_code=401, detail="MFA not configured for this account")
 
-    if not verify_totp(doctor.mfa_secret, body.totp_code):
+    if not await use_totp("doctor", doctor, body.totp_code):
         raise HTTPException(status_code=401, detail="Invalid or expired TOTP code")
 
-    return await _issue_tokens(_doctor_token_data(doctor), session=session)
+    await clear_failures("doctor", doctor.id)
+    return _token_response("doctor", await _issue_tokens(_doctor_token_data(doctor), session=session), response)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -896,6 +683,8 @@ async def doctor_mfa_setup(
     Returns an otpauth:// URI — client renders it as a QR code.
     MFA is NOT enabled yet; call /doctor/mfa-confirm after scanning.
     """
+    if doctor.mfa_enabled:  # a new secret would lock the owner out, or let a stolen session replace theirs
+        raise HTTPException(status_code=409, detail="MFA is already on. Turn it off with a code first.")
     secret = generate_mfa_secret()
     uri = get_totp_uri(secret, doctor.email)
 
@@ -923,7 +712,7 @@ async def doctor_mfa_confirm(
     if not doctor.mfa_secret:
         raise HTTPException(status_code=400, detail="Run /doctor/mfa-setup first")
 
-    if not verify_totp(doctor.mfa_secret, body.totp_code):
+    if not await use_totp("doctor", doctor, body.totp_code):
         raise HTTPException(status_code=400, detail="Invalid TOTP code — try again")
 
     doctor.mfa_enabled = True
@@ -941,8 +730,8 @@ async def doctor_mfa_disable(
     if not doctor.mfa_enabled:
         raise HTTPException(status_code=400, detail="MFA is not enabled")
 
-    if doctor.mfa_secret is None or not verify_totp(doctor.mfa_secret, body.totp_code):
-        raise HTTPException(status_code=401, detail="Invalid TOTP code")
+    if not await use_totp("doctor", doctor, body.totp_code):
+        raise HTTPException(status_code=400, detail="Invalid TOTP code")
 
     doctor.mfa_enabled = False
     doctor.mfa_secret = None
@@ -1047,6 +836,7 @@ async def logout(
         key="refresh_token",
         path="/api/v1/auth",
         httponly=True,
+        secure=settings.COOKIE_SECURE,  # browsers ignore SameSite=None without Secure
         samesite="none",
     )
 
@@ -1167,15 +957,9 @@ async def resend_verification_email(
     if patient.is_email_verified:
         return {"message": "Email is already verified."}
 
-    token = await _create_email_verification_token(session, patient.id)
+    await _create_email_verification_token(session, patient.id)
 
-    # TODO (Phase 7): send real email via SendGrid / SES
-    # For now: log the link so devs can test manually
-    import logging
-    logging.getLogger(__name__).info(
-        f"[DEV] Email verification link for {patient.email}: "
-        f"/api/v1/auth/verify-email?token={token}"
-    )
+    # TODO (Phase 7): send real email via SendGrid / SES. Never log the link.
 
     return {"message": "Verification email sent. Check your inbox."}
 
@@ -1188,8 +972,7 @@ class ForgotPasswordRequest(BaseModel):
     email: EmailStr  # validates RFC 5321 format and normalises the address
 
 
-class ResetPasswordRequest(BaseModel):
-    token: str = Field(..., min_length=10)
+class NewPassword(BaseModel):
     new_password: str = Field(..., min_length=8)
 
     @field_validator("new_password")
@@ -1200,6 +983,42 @@ class ResetPasswordRequest(BaseModel):
         if not any(c.isdigit() for c in v):
             raise ValueError("Password must contain at least one digit")
         return v
+
+
+class ResetPasswordRequest(NewPassword):
+    token: str = Field(..., min_length=10)
+
+
+class ChangePasswordRequest(NewPassword):
+    current_password: str
+
+
+@router.post("/change-password")
+@limiter.limit("10/minute")
+async def change_password(
+    request: Request,
+    response: Response,
+    body: ChangePasswordRequest,
+    account=Depends(get_current_account),
+    session: AsyncSession = Depends(get_db),
+):
+    """Any role. Signs out every other session and returns new tokens for this one."""
+    role, user = account
+    hit_key_limit("change-password", f"{role}:{user.id}", "5/15 minutes")
+    if not await asyncio.to_thread(verify_password, body.current_password, user.hashed_password):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    await _set_password(session, role, user, body.new_password)
+    await log_action(session, actor_id=user.id, actor_role=role, action="change_password", entity_type=role, entity_id=user.id)
+    return _token_response(role, await _issue_tokens(_ACCOUNTS[role][1](user), session=session), response)
+
+
+@router.get("/me")
+async def my_staff_account(account=Depends(get_current_account)):
+    """A doctor's or admin's own account, for the settings pages. Patients use /users/me."""
+    role, user = account
+    if role == "patient":
+        raise HTTPException(status_code=403, detail="Not allowed")
+    return {"id": user.id, "role": role, "name": user.name, "email": user.email, "mfa_enabled": bool(user.mfa_enabled)}
 
 
 @router.post("/forgot-password")
@@ -1216,8 +1035,8 @@ async def forgot_password(
     email exists — this prevents user-enumeration attacks where an attacker
     can discover which emails are registered by checking responses.
 
-    If the email IS registered: generates a 30-min expiring token, logs the
-    reset link (real email sending wired in Phase 7).
+    If the email IS registered: generates a 30-min expiring token
+    (real email sending wired in Phase 7).
     If the email is NOT registered: silently does nothing.
     """
     from ..models.db_models import PasswordResetToken
@@ -1254,13 +1073,7 @@ async def forgot_password(
     session.add(row)
     await session.flush()
 
-    # TODO (Phase 7): send real email via SendGrid / SES
-    import logging
-    logging.getLogger(__name__).info(
-        f"[DEV] Password reset link for {patient.email}: "
-        f"/api/v1/auth/reset-password?token={token}  "
-        f"(expires in {settings.RESET_TOKEN_EXPIRE_MINUTES} min)"
-    )
+    # TODO (Phase 7): send real email via SendGrid / SES. Never log the link.
 
     return SAFE_RESPONSE
 

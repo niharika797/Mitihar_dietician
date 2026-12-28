@@ -75,6 +75,7 @@ class UserCreate(BaseModel):
 
 class UserUpdate(BaseModel):
     email: Optional[EmailStr] = None
+    current_password: Optional[str] = None  # needed to change the email
     name: Optional[str] = Field(default=None, min_length=1, max_length=100)
     age: Optional[int] = Field(None, gt=0, le=120)
     height: Optional[float] = Field(None, gt=0, le=300)
