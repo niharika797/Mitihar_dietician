@@ -42,7 +42,7 @@ import { Inter_700Bold } from "@expo-google-fonts/inter/700Bold";
 import { Inter_800ExtraBold } from "@expo-google-fonts/inter/800ExtraBold";
 import * as SplashScreen from "expo-splash-screen";
 import { colors } from "../constants/theme";
-import { ToastProvider } from "../components/shared";
+import { RateLimitModal, ToastProvider } from "../components/shared";
 import SplashAnimation from "../components/SplashAnimation";
 import BiometricGate from "../components/BiometricGate";
 
@@ -247,6 +247,7 @@ function RootLayout() {
             </Stack>
           </AuthGate>
         </BiometricGate>
+        <RateLimitModal />
       </ToastProvider>
       </View>
     </QueryClientProvider>

@@ -140,9 +140,9 @@ export function MealOptions({ meal, date, combos, choice, dark, onDone }: MealOp
                 {!!sides && <Text style={sideStyle}>with {sides}</Text>}
                 {!!pantry && <Text style={sideStyle}>{pantry}</Text>}
               </View>
-              {c.contains_doctor_pick && (
-                <Text style={sideStyle}>Doctor's pick</Text>
-              )}
+              {c.contains_doctor_pick
+                ? <Text style={sideStyle}>Doctor's pick</Text>
+                : c.is_usual && <Text style={sideStyle}>Your usual</Text>}
             </Pressable>
           );
         })}

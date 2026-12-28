@@ -109,7 +109,7 @@ export default function MealsScreen() {
     enabled: isSubscribed,
   });
 
-  const { data: plan, isLoading: planLoading, error: planError, refetch: refetchPlan } = useQuery({
+  const { data: plan, status: planStatus, isLoading: planLoading, error: planError, refetch: refetchPlan } = useQuery({
     queryKey: QUERY_KEYS.WEEK_PLAN,
     queryFn: getWeeklyPlan,
     staleTime: 1000 * 60 * 5,
@@ -118,14 +118,21 @@ export default function MealsScreen() {
     retry: (failureCount, error) => (error as any)?.response?.status !== 404 && failureCount < 1,
   });
 
+  // Ask the server to generate only when this week has no stored plan. A 404, an older plan, or a plan
+  // still awaiting the doctor (no start date) goes through generate, which reuses a valid stored plan.
   const autoAttempted = React.useRef(false);
   React.useEffect(() => {
-    if (!isSubscribed || autoAttempted.current) return;
+    if (!isSubscribed || autoAttempted.current || planStatus === "pending") return;
     autoAttempted.current = true;
+    const start = (plan as WeekResponseV2 | undefined)?.week_start;
+    if (start) {
+      const age = Math.round((toDate(today).getTime() - toDate(start).getTime()) / 86400000);
+      if (age >= 0 && age <= 6) return;
+    }
     generatePlan()
       .then(() => qc.invalidateQueries({ queryKey: QUERY_KEYS.WEEK_PLAN }))
       .catch((e) => Sentry.captureException(e));
-  }, [isSubscribed]);
+  }, [isSubscribed, planStatus]);
 
   // Which meal's options are open. Until the patient taps, it is the first one still to choose.
   const [opened, setOpened] = useState<{ date: string; meal: MealType | null } | null>(null);

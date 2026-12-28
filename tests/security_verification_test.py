@@ -11,20 +11,30 @@ or:
     (venv) python tests/security_verification_test.py
 
 Requirements: pip install httpx
-Server must be running on http://localhost:8000
+Server must be running on http://127.0.0.1:8001 (override with TEST_BASE_URL)
 """
 
 import httpx
+import os
 import time
 import sys
 from datetime import date
+from dotenv import load_dotenv
 
-BASE = "http://localhost:8000/api/v1"
-ROOT = "http://localhost:8000"
+load_dotenv()
+
+# 127.0.0.1, not localhost: on Windows "localhost" tries IPv6 first and adds ~2 s per request.
+# 30 s default timeout (httpx's 5 s crashed the run on a loaded dev machine).
+import functools
+for _m in ("get", "post", "put", "patch", "delete", "options"):
+    setattr(httpx, _m, functools.partial(getattr(httpx, _m), timeout=30.0))   # call sites that pass their own timeout still win
+TARGET = os.getenv("TEST_BASE_URL", "http://127.0.0.1:8001")   # the dev backend runs on 8001
+BASE = f"{TARGET}/api/v1"
+ROOT = TARGET
 
 # ── Credentials (must match .env) ─────────────────────────────────────────
-ADMIN_EMAIL    = "admin@mityahar.com"
-ADMIN_PASSWORD = "Mityahar@2026"   # must match ADMIN_SEED_PASSWORD in .env; re-run seed_admin.py if login fails
+ADMIN_EMAIL    = os.getenv("TEST_ADMIN_EMAIL", "admin@mityahar.com")
+ADMIN_PASSWORD = os.getenv("TEST_ADMIN_PASSWORD") or os.getenv("ADMIN_SEED_PASSWORD", "Mityahar@2026")   # python -m scripts.seed_test_accounts syncs the DB to this
 
 DOCTOR_EMAIL    = "security.test.doctor@mityahar.com"
 DOCTOR_PASSWORD = "DocTest1@2026"
@@ -35,6 +45,10 @@ PATIENT_PASSWORD = "PatTest1@2026"
 # Second doctor for IDOR cross-doctor tests
 DOCTOR2_EMAIL    = "security.test.doctor2@mityahar.com"
 DOCTOR2_PASSWORD = "DocTest2@2026"
+
+# POST /doctor/recipes returns an existing recipe with the same name, so a fixed name would come
+# back already approved on the second run. Unique per run.
+GLOBAL_RECIPE_NAME = f"Global Test Recipe {int(time.time())}"
 
 # ── Result tracking ────────────────────────────────────────────────────────
 results: list[tuple[str, bool, str]] = []
@@ -397,7 +411,8 @@ def test_patient_auth():
         "email": PATIENT_EMAIL, "password": PATIENT_PASSWORD,
         "name": "Security Test Patient", "gender": "female",
         "height": 163.0, "weight": 58.0, "activity_level": "MA",
-        "diet": "Vegetarian", "health_condition": "Healthy", "region": "North"
+        "diet": "Vegetarian", "health_condition": "Healthy", "region": "North",
+        "gdpr_consent": True
     })
     check("POST /auth/register returns 200 or 409",
           r.status_code in (200, 409), r.text)
@@ -411,17 +426,19 @@ def test_patient_auth():
     state["patient_cookies"] = dict(r.cookies)
     check("Patient access_token received", bool(state["patient_token"]))
 
-    # T1-2: refresh_token must be cookie, not body
-    check("T1-2: Patient refresh_token NOT in response body",
-          "refresh_token" not in data,
+    # T1-2: patients are the mobile app (SecureStore, no cookies): refresh_token is in the
+    # body and /auth/refresh reads it from the body. Doctor/admin keep the cookie-only rule.
+    state["patient_refresh"] = data.get("refresh_token", "")
+    check("T1-2: Patient refresh_token in response body (mobile SecureStore)",
+          bool(state["patient_refresh"]),
           f"Body keys: {list(data.keys())}")
-    check("T1-2: Patient refresh_token cookie set",
-          "refresh_token" in r.cookies,
+    check("T1-2: Patient refresh_token cookie NOT set",
+          "refresh_token" not in r.cookies,
           f"Cookies: {dict(r.cookies)}")
 
-    # T1-2: Token refresh via cookie
-    r2 = httpx.post(f"{BASE}/auth/refresh", cookies=state["patient_cookies"])
-    check("T1-2: Patient /auth/refresh via cookie returns 200",
+    # T1-2: Token refresh via body
+    r2 = httpx.post(f"{BASE}/auth/refresh", json={"refresh_token": state["patient_refresh"]})
+    check("T1-2: Patient /auth/refresh via body returns 200",
           r2.status_code == 200 and "access_token" in r2.json(), r2.text)
 
     # T4-1: ForgotPasswordRequest.email must be valid EmailStr
@@ -727,6 +744,7 @@ def test_doctor_recipes_and_idor():
     r = httpx.post(f"{BASE}/doctor/recipes", headers=hdr(tok2), json={
         "recipe_name": "Doctor2 Private Dal",
         "slot_type": "dal_protein",
+        "serving_weight_g": 250.0,
         "cal_per_serving": 220.0, "protein_per_serving": 12.0,
         "carbs_per_serving": 28.0, "fat_per_serving": 6.0,
         "diet_type": "Vegetarian",
@@ -854,9 +872,8 @@ def test_role_isolation():
     check("Doctor gets 404 for non-owned patient ID", r.status_code == 404, r.text)
 
     # T1-4: Refresh token used as access token must be rejected
-    # (Get a refresh token from patient cookie and try using it as Bearer)
-    patient_cookies = state.get("patient_cookies", {})
-    refresh_tok = patient_cookies.get("refresh_token", "")
+    # (Patient refresh token comes from the login body; try using it as Bearer)
+    refresh_tok = state.get("patient_refresh", "")
     if refresh_tok:
         r = httpx.get(f"{BASE}/users/me",
                       headers={"Authorization": f"Bearer {refresh_tok}"})
@@ -927,7 +944,7 @@ def test_meal_plan():
         plan = r.json()
         check("Plan has version field", "version" in plan)
         check("Plan has meals array", "meals" in plan)
-        check("Plan is_active=True", plan.get("is_active") == True)
+        # /diet-plans/my-plan returns only the active plan; it has no is_active field.
 
     r = httpx.get(f"{BASE}/meal-plan/week", headers=hdr(tok))
     check("GET /meal-plan/week returns 200 or 404",
@@ -1109,7 +1126,8 @@ def test_admin_patient_management():
         "email": throwaway_email, "password": "Throwaway1@2026",
         "name": "Throwaway Erase Test", "gender": "male",
         "height": 170.0, "weight": 65.0, "activity_level": "LA",
-        "diet": "Vegetarian", "health_condition": "Healthy", "region": "North"
+        "diet": "Vegetarian", "health_condition": "Healthy", "region": "North",
+        "gdpr_consent": True
     })
     r = httpx.get(f"{BASE}/admin/patients", headers=hdr(tok),
                   params={"search": throwaway_email})
@@ -1133,8 +1151,9 @@ def test_admin_food_management():
 
     # Submit a recipe for global approval from doctor2
     r = httpx.post(f"{BASE}/doctor/recipes", headers=hdr(tok2), json={
-        "recipe_name": "Global Test Recipe",
+        "recipe_name": GLOBAL_RECIPE_NAME,
         "slot_type": "main_dish",
+        "serving_weight_g": 250.0,
         "cal_per_serving": 300.0, "protein_per_serving": 20.0,
         "carbs_per_serving": 35.0, "fat_per_serving": 8.0,
         "diet_type": "Vegetarian",
@@ -1158,7 +1177,9 @@ def test_admin_food_management():
               r3.status_code == 400, r3.text)
 
         # After approval, recipe should appear in global list
-        r4 = httpx.get(f"{BASE}/doctor/recipes", headers=hdr(tok2))
+        # The list is paginated (20 per page, by name), so look it up by name.
+        r4 = httpx.get(f"{BASE}/doctor/recipes", headers=hdr(tok2),
+                       params={"search": GLOBAL_RECIPE_NAME, "is_verified": "true"})
         all_ids = [f["id"] for f in r4.json()] if r4.status_code == 200 else []
         check("Approved recipe appears in global doctor recipe list",
               gid in all_ids)
@@ -1166,7 +1187,7 @@ def test_admin_food_management():
     # Reject a private recipe
     r = httpx.post(f"{BASE}/doctor/recipes", headers=hdr(tok2), json={
         "recipe_name": "To Be Rejected Recipe",
-        "slot_type": "snack_item", "cal_per_serving": 100.0,
+        "slot_type": "snack_item", "cal_per_serving": 100.0, "serving_weight_g": 100.0,
         "diet_type": "Vegetarian",
         "ingredients": [{"name": "Chana", "quantity": "30", "unit": "g"}],
         "submit_to_global": True
@@ -1307,6 +1328,156 @@ def test_security_audit_regression():
 
 
 # ══════════════════════════════════════════════════════════════════════════
+# SECTION 18 — REFRESH TOKENS: ROTATION, REUSE DETECTION, REVOKE ON LOGOUT/RESET
+# Takes about 15 s (waits out the reuse grace window). Run before section 19.
+# ══════════════════════════════════════════════════════════════════════════
+def _db_exec(sql: str, *args) -> None:
+    """Run one statement against the dev DB (the suite has no other way to plant a reset token)."""
+    import asyncio
+    import asyncpg
+
+    async def go():
+        conn = await asyncpg.connect(os.environ["DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://"))
+        try:
+            await conn.execute(sql, *args)
+        finally:
+            await conn.close()
+
+    asyncio.run(go())
+
+
+def test_refresh_token_rotation():
+    section("18 · Refresh tokens: rotation, reuse detection, revoke on logout and reset")
+    grace = int(os.getenv("REFRESH_REUSE_GRACE_SECONDS", "10"))
+
+    def login() -> dict:
+        return post_form(f"{BASE}/auth/token", PATIENT_EMAIL, PATIENT_PASSWORD).json()
+
+    def refresh(tok: str) -> httpx.Response:
+        return httpx.post(f"{BASE}/auth/refresh", json={"refresh_token": tok})
+
+    first = login()
+    rt1, access1 = first.get("refresh_token", ""), first.get("access_token", "")
+    me = httpx.get(f"{BASE}/users/me", headers=hdr(access1)).json()
+    patient_id = me.get("id") or me.get("patient_id")
+
+    # A token from before rotation existed (no jti): accepted once, then tracked
+    from datetime import datetime, timedelta, timezone
+    from jose import jwt as jose_jwt
+    now = datetime.now(timezone.utc)
+    legacy = jose_jwt.encode(
+        {"sub": PATIENT_EMAIL, "role": "patient", "patient_id": patient_id, "token_type": "refresh",
+         "exp": now + timedelta(days=1), "iat": now, "nbf": now},
+        os.environ["SECRET_KEY"], algorithm="HS256")
+    r = refresh(legacy)
+    check("Legacy refresh token (no jti) is accepted once and replaced by a tracked one",
+          r.status_code == 200 and r.json().get("refresh_token"), r.text)
+    # Same token, re-encoded: the last character of the signature has 2 unused bits, so a flipped low bit
+    # is a different string with identical signature bytes. It must be recognised as the SAME token
+    # (repeat inside the grace window: access token only), never as a fresh legacy token.
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    variant = legacy[:-1] + alphabet[alphabet.index(legacy[-1]) ^ 1]
+    r = refresh(variant)
+    check("Re-encoded copy of a used legacy token is not treated as a new token",
+          r.status_code == 401 or (r.status_code == 200 and "refresh_token" not in r.json()), r.text)
+
+    # Rotation
+    r = refresh(rt1)
+    body = r.json() if r.status_code == 200 else {}
+    rt2 = body.get("refresh_token", "")
+    check("Refresh rotates: a new refresh token, different from the old one",
+          r.status_code == 200 and bool(rt2) and rt2 != rt1, r.text)
+    check("New access token works",
+          httpx.get(f"{BASE}/users/me", headers=hdr(body.get("access_token", ""))).status_code == 200)
+
+    # Same token again straight away = concurrent call, not theft: access token only, nothing revoked
+    r = refresh(rt1)
+    check("Same token again inside the grace window: 200, access token only",
+          r.status_code == 200 and "access_token" in r.json() and "refresh_token" not in r.json(), r.text)
+    r = refresh(rt2)
+    rt3 = r.json().get("refresh_token", "") if r.status_code == 200 else ""
+    check("The newest token still works after a grace-window repeat", r.status_code == 200 and bool(rt3), r.text)
+
+    # Reuse after the grace window = a copy exists: everything is revoked
+    time.sleep(grace + 1.5)
+    r = refresh(rt1)
+    check("Used token replayed after the grace window is refused (401)", r.status_code == 401, r.text)
+    check("...and the user's newest token is now revoked too (401)", refresh(rt3).status_code == 401)
+    check("...and so is the legacy token's replacement chain (replayed legacy token: 401)",
+          refresh(legacy).status_code == 401)
+
+    # Logout cancels the presented token
+    rt4 = login().get("refresh_token", "")
+    r = httpx.post(f"{BASE}/auth/logout", json={"refresh_token": rt4})
+    check("POST /auth/logout with a patient refresh token returns 200", r.status_code == 200, r.text)
+    check("Refresh token is refused after logout (401)", refresh(rt4).status_code == 401)
+
+    # An access token is not a refresh token
+    check("Access token used as refresh token is refused (401)", refresh(access1).status_code == 401)
+
+    # Password reset cancels every session (and refresh checks the password-change time)
+    rt5 = login().get("refresh_token", "")
+    reset_token = f"rt-test-{int(time.time())}"
+    _db_exec("DELETE FROM password_reset_tokens WHERE patient_id = $1", patient_id)
+    _db_exec("INSERT INTO password_reset_tokens (patient_id, token, expires_at) VALUES ($1, $2, now() + interval '10 minutes')",
+             patient_id, reset_token)
+    r = httpx.post(f"{BASE}/auth/reset-password", json={"token": reset_token, "new_password": PATIENT_PASSWORD})
+    check("Password reset with a valid token returns 200", r.status_code == 200, r.text)
+    check("Refresh token issued before the reset is refused (401)", refresh(rt5).status_code == 401)
+    time.sleep(1.5)  # token iat is whole seconds; wait so the new login is clearly after the reset
+    again = post_form(f"{BASE}/auth/token", PATIENT_EMAIL, PATIENT_PASSWORD)
+    check("Login after the reset works and its refresh token works",
+          again.status_code == 200 and refresh(again.json().get("refresh_token", "")).status_code == 200, again.text)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# SECTION 19 — RATE LIMITS: PER EMAIL + PER IP, FRIENDLY MESSAGE
+# Run last: it deliberately uses up this machine's per-IP login allowance.
+# ══════════════════════════════════════════════════════════════════════════
+def test_rate_limits_friendly_message():
+    section("19 · Rate limits: per email, per IP, friendly 429 message")
+    stamp = int(time.time())
+
+    # Per email: 10 tries per 15 min, the 11th is refused (unknown account, so no bcrypt cost)
+    email = f"ratelimit.one.{stamp}@example.com"
+    resp = [post_form(f"{BASE}/auth/token", email, "WrongPass1!") for _ in range(11)]
+    codes = [r.status_code for r in resp]
+    check("Per-email login limit: first 10 tries answered 401", codes[:10].count(401) == 10, str(codes))
+    check("Per-email login limit: 11th try refused with 429", codes[10] == 429, str(codes))
+    body = resp[10].json() if codes[10] == 429 else {}
+    secs = body.get("retry_after_seconds")
+    check("429 body has a friendly message with a wait time",
+          "take a break" in body.get("detail", "") and "try again in about" in body.get("detail", ""), str(body))
+    check("429 body has retry_after_seconds and a matching Retry-After header",
+          isinstance(secs, int) and 1 <= secs <= 900 and resp[10].headers.get("retry-after") == str(secs), str(body))
+    other = post_form(f"{BASE}/auth/token", f"ratelimit.two.{stamp}@example.com", "WrongPass1!")
+    check("A different email from the same IP is not blocked by it", other.status_code == 401, other.text)
+
+    # Per email on signup: 3 per hour (consent left off, so nothing is written)
+    reg_email = f"ratelimit.reg.{stamp}@example.com"
+    payload = {"email": reg_email, "password": "Passw0rd!x", "name": "Rate Limit",
+               "gender": "female", "height": 160.0, "weight": 55.0, "activity_level": "S",
+               "diet": "Vegetarian", "gdpr_consent": False}
+    rc = [httpx.post(f"{BASE}/auth/register", json=payload).status_code for _ in range(4)]
+    check("Per-email signup limit: 3 tries pass the limiter, the 4th is refused (429)",
+          rc[:3] == [400, 400, 400] and rc[3] == 429, str(rc))
+
+    # Per IP: 30 per 15 min. Distinct emails until the IP itself is refused.
+    first_429, attempts = None, 0
+    for i in range(45):
+        r = post_form(f"{BASE}/auth/token", f"ratelimit.ip.{stamp}.{i}@example.com", "WrongPass1!")
+        attempts += 1
+        if r.status_code == 429:
+            first_429 = r
+            break
+    check("Per-IP login limit is looser than before (>= 10 more tries allowed after this section's others)",
+          first_429 is not None and attempts > 10, f"attempts before 429: {attempts}")
+    check("Per-IP login limit still stops a flood with the friendly message",
+          first_429 is not None and "take a break" in first_429.json().get("detail", ""),
+          first_429.text if first_429 is not None else "never refused in 45 tries")
+
+
+# ══════════════════════════════════════════════════════════════════════════
 # MAIN RUNNER
 # ══════════════════════════════════════════════════════════════════════════
 def main():
@@ -1333,6 +1504,8 @@ def main():
         test_admin_food_management,
         test_logout,
         test_security_audit_regression,
+        test_refresh_token_rotation,
+        test_rate_limits_friendly_message,
     ]
 
     for fn in sections:

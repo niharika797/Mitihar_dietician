@@ -7,4 +7,5 @@ export { Toggle }          from "./Toggle";
 export { ChipGrid }        from "./ChipGrid";
 export { Button }          from "./Button";
 export { ErrorState }      from "./ErrorState";
+export { RateLimitModal }  from "./RateLimitModal";
 export { AnimatedPressable } from "./AnimatedPressable";

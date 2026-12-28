@@ -44,5 +44,5 @@ export { default as Trash2 } from "lucide-react-native/dist/esm/icons/trash-2";
 export { default as User } from "lucide-react-native/dist/esm/icons/user";
 export { default as Utensils } from "lucide-react-native/dist/esm/icons/utensils";
 export { default as UtensilsCrossed } from "lucide-react-native/dist/esm/icons/utensils-crossed";
-export { default as XCircle } from "lucide-react-native/dist/esm/icons/circle-x";
 export { default as X } from "lucide-react-native/dist/esm/icons/x";
+export { default as XCircle } from "lucide-react-native/dist/esm/icons/circle-x";
