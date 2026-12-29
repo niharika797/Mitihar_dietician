@@ -29,7 +29,7 @@ export const statusLabel = named({
   pending: 'Waiting', approved: 'Approved', rejected: 'Rejected', active: 'Active', inactive: 'Inactive', expired: 'Ended',
 });
 
-export const actionLabel = named({
+const ACTION_NAMES: Record<string, string> = {
   // patients
   get_patient: 'Opened a patient', get_patient_logs: 'Viewed food logs', get_patient_progress: 'Viewed progress',
   get_patient_plan: 'Viewed plan notes', get_weekly_plan: 'Viewed a weekly plan', get_patient_visits: 'Viewed visits',
@@ -42,7 +42,7 @@ export const actionLabel = named({
   assign_recipe: 'Added a recipe to a plan',
   // visits and access
   record_visit: 'Recorded a visit', approve_flagged_visit: 'Confirmed a visit', approve_renewal: 'Approved a renewal',
-  approve_all_renewals: 'Approved all renewals', admin_override_renewal: 'Approved a renewal',
+  approve_all_renewals: 'Approved all renewals', admin_override_renewal: 'Approved a renewal as admin',
   generate_codes: 'Made doctor codes', mark_paid: 'Marked as paid',
   // dishes
   approve_food: 'Approved a dish', reject_food: 'Rejected a dish', soft_delete_food: 'Removed a dish',
@@ -51,9 +51,13 @@ export const actionLabel = named({
   create_doctor: 'Added a doctor', update_doctor: "Changed a doctor's details", activate_doctor: 'Activated a doctor',
   deactivate_doctor: 'Deactivated a doctor', delete_doctor: 'Deleted a doctor',
   logout: 'Signed out', change_password: 'Changed password',
-});
+  data_request_approve: 'Approved a correction', data_request_reject: 'Rejected a correction',
+};
+export const actionLabel = named(ACTION_NAMES);
+/** For a filter. The server matches part of a name, so "soft_delete" also finds "soft_delete_food". */
+export const ACTIONS = Object.entries(ACTION_NAMES).filter(([a]) => a !== 'soft_delete_food').sort((a, b) => a[1].localeCompare(b[1]));
 
-export const entityLabel = named({ food_item: 'Dish' });
+export const entityLabel = named({ food_item: 'Dish', data_change_request: 'Correction' });
 
 /** The server's "avoid" tags, without the "avoid_" part. */
 export const CONDITIONS: Record<string, string> = {
@@ -113,4 +117,5 @@ export const plural = (n: number, word: string, many = `${word}s`) => `${n.toLoc
 export const listWords = (a: string[]) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? name;
+export const rupees = (n: number) => `₹${Math.round(n).toLocaleString('en-IN')}`;
 export const kcal = (n: number) => Math.round(n).toLocaleString('en-IN');

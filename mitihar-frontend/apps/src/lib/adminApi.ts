@@ -240,7 +240,7 @@ export const adminApi = {
       .then(r => r.data),
 
   reviewDataRequest: (id: number, body: { action: 'approve' | 'reject'; admin_reason?: string; override_value?: Record<string, number> }) =>
-    apiClient.patch(`/admin/data-requests/${id}`, body).then(r => r.data),
+    apiClient.patch<{ message: string; applied: Record<string, number> | null }>(`/admin/data-requests/${id}`, body).then(r => r.data),
 };
 
 export interface DataChangeRequestView {

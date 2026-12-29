@@ -1,151 +1,101 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { CheckCircle, XCircle, ClipboardCheck, Loader2 } from 'lucide-react';
 import { adminApi, DataChangeRequestView } from '../../../lib/adminApi';
+import { apiError } from '../../../lib/apiError';
+import { aqk } from '../../../lib/queryKeys';
+import { PageHead, Tabs } from '../../components/layout/PageHead';
+import { Done, Empty, Loading, Problem } from '../../components/ui/bits';
+import { Button } from '../../components/ui/Button';
+import { dateLabel, kcal, plural } from '../../lib/labels';
+import { RejectDialog } from './RejectDialog';
 
-type ReqTab = 'pending' | 'approved' | 'rejected';
+type Tab = 'pending' | 'approved' | 'rejected';
+const FIELDS: Record<string, string> = {
+  cal_per_serving: 'Calories', protein_per_serving: 'Protein', carbs_per_serving: 'Carbs', fat_per_serving: 'Fat',
+  fiber_per_serving: 'Fibre', recipe_name: 'Name', diet_type: 'Diet',
+};
+const fieldName = (raw: string) => FIELDS[raw] ?? raw.replace(/_/g, ' ');
 
 export function DataReview() {
-  const qc = useQueryClient();
-  const [tab, setTab] = useState<ReqTab>('pending');
-  const [rejectId, setRejectId] = useState<number | null>(null);
-  const [rejectNote, setRejectNote] = useState('');
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState<Tab>('pending');
+  const [rejecting, setRejecting] = useState<DataChangeRequestView | null>(null);
 
-  const { data: reqs = [], isLoading } = useQuery({
+  const { data: requests, isLoading, isError, refetch } = useQuery({
     queryKey: ['admin', 'data-requests', tab],
-    queryFn: () => adminApi.listDataRequests({ status: tab, page_size: 100 }),
+    queryFn: () => adminApi.listDataRequests({ status: tab }),
     staleTime: 30_000,
   });
+  const { data: doctors } = useQuery({ queryKey: aqk.doctors(), queryFn: adminApi.listDoctors, staleTime: 60_000 });
+  const sender = (by: string) => by.startsWith('system:') ? 'Found by an automatic check'
+    : `Sent by ${doctors?.find(d => String(d.id) === by)?.name ?? `doctor ${by}`}`;
 
-  const invalidate = () => qc.invalidateQueries({ queryKey: ['admin', 'data-requests'] });
-
+  const refresh = () => {
+    queryClient.invalidateQueries({ queryKey: ['admin', 'data-requests'] });
+    queryClient.invalidateQueries({ queryKey: ['admin', 'food'] });
+  };
   const approve = useMutation({
     mutationFn: (id: number) => adminApi.reviewDataRequest(id, { action: 'approve' }),
-    onSuccess: () => { invalidate(); toast.success('Request approved'); },
-    onError: () => toast.error('Failed to approve'),
+    onSuccess: ({ applied }) => {
+      refresh();
+      // The server only changes nutrition values by itself
+      if (applied) toast.success('Correction approved. The dish is updated.');
+      else toast.info('Correction approved. It has no value to fill in, so the dish still needs changing by hand.');
+    },
+    onError: err => toast.error(apiError(err, 'The correction was not approved. Please try again.')),
   });
   const reject = useMutation({
-    mutationFn: ({ id, reason }: { id: number; reason?: string }) =>
-      adminApi.reviewDataRequest(id, { action: 'reject', admin_reason: reason }),
-    onSuccess: () => { invalidate(); toast.success('Request rejected'); setRejectId(null); setRejectNote(''); },
-    onError: () => toast.error('Failed to reject'),
+    mutationFn: ({ id, reason }: { id: number; reason?: string }) => adminApi.reviewDataRequest(id, { action: 'reject', admin_reason: reason }),
+    onSuccess: () => { refresh(); setRejecting(null); toast.success('Correction rejected'); },
+    onError: err => toast.error(apiError(err, 'The correction was not rejected. Please try again.')),
   });
 
-  const tabs: { id: ReqTab; label: string }[] = [
-    { id: 'pending', label: 'Pending' },
-    { id: 'approved', label: 'Approved' },
-    { id: 'rejected', label: 'Rejected' },
-  ];
+  const n = tab === 'pending' ? requests?.length : undefined;
 
   return (
-    <div className="p-6">
-      <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-[#111827] tracking-tight">Data Review</h1>
-        <p className="text-sm text-[#6B7280] mt-0.5">
-          Dish conflicts & doctor-flagged corrections. Nothing here auto-applies — you decide.
-        </p>
-      </div>
-
-      <div className="flex gap-0 border-b border-[#E5E7EB] mb-4">
-        {tabs.map(t => (
-          <button key={t.id} onClick={() => setTab(t.id)}
-            className={`flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-              tab === t.id ? 'border-[#1E7C45] text-[#1E7C45]' : 'border-transparent text-[#6B7280] hover:text-[#374151]'
-            }`}>
-            {t.label}
-            {t.id === 'pending' && tab === 'pending' && reqs.length > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-semibold bg-[#DC2626] text-white">
-                {reqs.length}
-              </span>
-            )}
-          </button>
-        ))}
-      </div>
-
-      {isLoading ? (
-        <div className="flex justify-center py-16"><Loader2 size={24} className="animate-spin text-[#1E7C45]" /></div>
-      ) : reqs.length === 0 ? (
-        <div className="bg-white border border-[#E5E7EB] rounded-lg py-16 flex flex-col items-center">
-          <ClipboardCheck size={36} className="text-[#34B164] mb-3" />
-          <p className="text-base font-medium text-[#374151]">Nothing {tab}</p>
-          <p className="text-sm text-[#6B7280] mt-1">The {tab} review queue is empty.</p>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {(reqs as DataChangeRequestView[]).map(r => {
-            const suggested = r.new_value && typeof r.new_value === 'object'
-              ? (r.new_value as any).suggested ?? (r.new_value as any).cal_per_serving
-              : null;
-            const doctorFlag = !r.proposed_by.startsWith('system:');
-            return (
-              <div key={r.id} className="bg-white border border-[#E5E7EB] rounded-lg p-4">
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1 flex-wrap">
-                      <p className="text-sm font-medium text-[#111827]">
-                        {r.target?.recipe_name ?? `${r.target_table} #${r.target_id}`}
-                      </p>
-                      <span className="px-2 py-0.5 rounded-full text-[11px] bg-[#F3F4F6] text-[#6B7280]">
-                        field: {r.field_changed}
-                      </span>
-                      <span className={`px-2 py-0.5 rounded-full text-[11px] ${
-                        doctorFlag ? 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]'
-                                   : 'bg-[#FFFBEB] text-[#B45309] border border-[#FDE68A]'}`}>
-                        {doctorFlag ? `doctor #${r.proposed_by}` : r.proposed_by.replace('system:', 'auto: ')}
-                      </span>
+    <>
+      <PageHead title={n === undefined ? 'Corrections' : n === 0 ? 'No corrections to check' : `${plural(n, 'correction')} to check`}
+        sub="Dishes with a value that looks wrong. Approving a new value changes the dish."
+        tabs={<Tabs label="Corrections" options={[['pending', 'To check'], ['approved', 'Approved'], ['rejected', 'Rejected']]} value={tab} onChange={setTab} />} />
+      <div className="work"><div className="wide">
+        {isLoading ? <Loading what="Loading corrections" />
+          : isError || !requests ? <Problem onRetry={refetch}>Could not load corrections</Problem>
+          : requests.length === 0 ? <Empty title={tab === 'pending' ? 'Nothing to check' : `No ${tab} corrections`}>{tab === 'pending' && 'When a doctor reports a dish, it appears here.'}</Empty>
+          : (
+            <ul className="lines">
+              {requests.map(r => {
+                const suggested = r.new_value?.suggested ?? r.new_value?.cal_per_serving;
+                return (
+                  <li className="row" key={r.id}>
+                    <div>
+                      <b>{r.target?.recipe_name ?? `Dish ${r.target_id}`}</b>
+                      <p className="said">{r.proposal_reason}</p>
+                      <div className="why">
+                        <span>About: {fieldName(r.field_changed)}</span>
+                        {r.target && <span>{kcal(r.target.cal_per_serving)} kcal now</span>}
+                        {suggested != null && <b>Suggested: {String(suggested)}</b>}
+                        {r.target && !r.target.is_verified && <span className="muted">Not checked yet, so plans do not use it</span>}
+                      </div>
+                      <p className="muted">{sender(r.proposed_by)}{r.created_at && ` on ${dateLabel(r.created_at)}`}</p>
                     </div>
-                    <p className="text-xs text-[#374151] mb-2">{r.proposal_reason}</p>
-                    <div className="flex items-center gap-3 text-xs text-[#6B7280]">
-                      {r.target && <span>current: <span className="font-medium text-[#374151]">{Math.round(r.target.cal_per_serving)} kcal</span></span>}
-                      {suggested != null && <span>proposed: <span className="font-medium text-[#374151]">{String(suggested)}</span></span>}
-                      {r.target && <span className={r.target.is_verified ? 'text-[#15803d]' : 'text-[#B45309]'}>
-                        {r.target.is_verified ? 'in pool' : 'parked'}
-                      </span>}
-                    </div>
-                  </div>
-                  {tab === 'pending' && (
-                    <div className="flex items-center gap-2 flex-shrink-0">
-                      <button onClick={() => approve.mutate(r.id)} disabled={approve.isPending}
-                        className="flex items-center gap-1.5 h-8 px-3 rounded-md bg-[#1E7C45] text-white text-xs hover:bg-[#166534] disabled:opacity-50 transition-colors">
-                        <CheckCircle size={13} /> Approve
-                      </button>
-                      <button onClick={() => { setRejectId(r.id); setRejectNote(''); }}
-                        className="flex items-center gap-1.5 h-8 px-3 rounded-md border border-[#FECACA] text-[#DC2626] text-xs hover:bg-[#FEF2F2] transition-colors">
-                        <XCircle size={13} /> Reject
-                      </button>
-                    </div>
-                  )}
-                  {tab !== 'pending' && (
-                    <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                      r.status === 'approved' ? 'bg-[#DCFCE7] text-[#15803d]' : 'bg-[#FEE2E2] text-[#DC2626]'}`}>
-                      {r.status}
-                    </span>
-                  )}
-                </div>
-                {rejectId === r.id && (
-                  <div className="mt-3 pt-3 border-t border-[#F3F4F6]">
-                    <div className="flex gap-2">
-                      <input value={rejectNote} onChange={e => setRejectNote(e.target.value)}
-                        placeholder="Reason (optional)"
-                        className="flex-1 h-9 px-3 rounded-md border border-[#D1D5DB] bg-white text-sm placeholder:text-[#9CA3AF] focus:outline-none focus:ring-2 focus:ring-[#DC2626]" />
-                      <button onClick={() => reject.mutate({ id: r.id, reason: rejectNote || undefined })}
-                        disabled={reject.isPending}
-                        className="h-9 px-3 rounded-md bg-[#DC2626] text-white text-sm hover:bg-[#B91C1C] disabled:opacity-50">
-                        {reject.isPending ? <Loader2 size={14} className="animate-spin" /> : 'Confirm'}
-                      </button>
-                      <button onClick={() => { setRejectId(null); setRejectNote(''); }}
-                        className="h-9 px-3 rounded-md border border-[#D1D5DB] bg-white text-sm text-[#374151] hover:bg-[#F9FAFB]">
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                    {tab === 'pending' ? (
+                      <div className="acts">
+                        <Button variant="danger" disabled={approve.isPending} aria-label={`Reject the correction of ${r.target?.recipe_name ?? 'this dish'}`} onClick={() => setRejecting(r)}>Reject</Button>
+                        <Button variant="primary" disabled={approve.isPending} busy={approve.isPending && approve.variables === r.id}
+                          aria-label={`Approve the correction of ${r.target?.recipe_name ?? 'this dish'}`} onClick={() => approve.mutate(r.id)}>Approve</Button>
+                      </div>
+                    ) : r.status === 'approved' ? <Done>Approved</Done> : <span className="muted">Rejected</span>}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+      </div></div>
+      {rejecting && (
+        <RejectDialog title="Reject this correction?" about={`${rejecting.target?.recipe_name ?? 'The dish'} stays as it is.`} busy={reject.isPending}
+          onReject={reason => reject.mutate({ id: rejecting.id, reason })} onClose={() => setRejecting(null)} />
       )}
-    </div>
+    </>
   );
 }
