@@ -59,7 +59,7 @@ _AUDITED_THEMSELVES = {"record_patient_visit", "approve_renewal"}
 
 
 async def _audit_patient_access(
-    request: Request, doctor: Doctor = Depends(get_current_doctor), session: AsyncSession = Depends(get_db),
+    request: Request, doctor: Doctor = Depends(get_current_doctor), session: AsyncSession = Depends(get_db, scope="function"),
 ) -> None:
     """Log who opened or changed which patient's record. In the request's own transaction, so refused requests leave no entry."""
     name = request.scope["route"].name
@@ -187,7 +187,7 @@ async def list_patients(
     search: Optional[str] = Query(default=None, max_length=100),
     waiting_for: Optional[Literal["plan", "renewal"]] = Query(default=None),
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     offset = (page - 1) * page_size
@@ -227,7 +227,7 @@ async def get_patient(
     patient_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     row = (await session.execute(
@@ -248,7 +248,7 @@ async def get_patient_plan(
     patient_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     # First verify patient belongs to this doctor
@@ -281,7 +281,7 @@ async def override_patient_plan(
     body: PlanOverrideRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     pat_result = await session.execute(
@@ -318,7 +318,7 @@ async def get_plan_overrides(
     patient_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Return the history of AI meal replacements made by this doctor for the patient.
@@ -366,7 +366,7 @@ async def list_requests(
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     result = await session.execute(
@@ -388,7 +388,7 @@ async def accept_request(
     request_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     result = await session.execute(
@@ -438,7 +438,7 @@ async def reject_request(
     body: RejectRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     result = await session.execute(
@@ -466,7 +466,7 @@ async def generate_codes(
     body: GenerateCodesRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     now = datetime.now(timezone.utc)
@@ -506,7 +506,7 @@ async def list_codes(
     limit: int = Query(default=500, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     result = await session.execute(
@@ -525,7 +525,7 @@ async def get_patient_logs(
     request: Request,
     days: int = Query(default=7, ge=1, le=30),
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Doctor views a patient's meal logs for the last N days.
@@ -564,7 +564,7 @@ async def get_patient_progress(
     request: Request,
     days: int = Query(default=30, ge=1, le=90),
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Doctor views a patient's weight/water/steps history for the last N days.
@@ -600,7 +600,7 @@ async def remove_patient(
     patient_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Doctor removes a patient from their list.
@@ -628,7 +628,7 @@ async def add_clinical_note(
     body: ClinicalNoteCreate,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Add a private clinical note for a patient."""
     did = _doctor_id(request)
@@ -660,7 +660,7 @@ async def get_clinical_notes(
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Get all clinical notes for a patient written by this doctor."""
     did = _doctor_id(request)
@@ -691,7 +691,7 @@ async def get_weekly_plan(
     patient_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Active recommendation + all weekly_combos rows, grouped by
@@ -756,7 +756,7 @@ async def approve_weekly_plan(
     body: WeeklyPlanApproveRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Flip the active recommendation's approval_status draft -> approved, notify patient."""
     did = _doctor_id(request)
@@ -798,7 +798,7 @@ async def swap_weekly_combo(
     body: ComboSwapRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Regenerate one WeeklyCombo's dishes, excluding every dish already shown
@@ -934,7 +934,7 @@ async def patch_weekly_combo_dish(
     body: WeeklyDishPatchRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     pat = await _get_patient_for_doctor(patient_id, did, session)
@@ -1058,7 +1058,7 @@ async def get_weekly_summary(
     request: Request,
     week_start_param: Optional[date] = Query(None, alias="week_start"),
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Weekly adherence + dish-frequency summary. Computed on-demand, cached in weekly_patient_summary."""
     did = _doctor_id(request)
@@ -1072,7 +1072,7 @@ async def get_weekly_summary(
 async def get_pending_approvals(
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Lists all v2 draft plans from this doctor's patients that need approval."""
     did = _doctor_id(request)
@@ -1109,7 +1109,7 @@ async def browse_recipes(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Browse food items.
@@ -1161,7 +1161,7 @@ async def add_recipe(
     body: RecipeCreateRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Save a recipe to this doctor's library, ready to use for any of their patients.
@@ -1182,7 +1182,7 @@ async def add_recipe(
 async def check_recipe(
     body: DishCheckRequest,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Fills in the recipe form from the name: likely allergens, and similar dishes whose ingredients and
@@ -1214,7 +1214,7 @@ async def assign_recipe(
     body: RecipeAssignRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Add a recipe to a meal of each patient's current week. It goes into every combination offered for
@@ -1281,7 +1281,7 @@ async def get_recipe_tags(
     food_item_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     result = await session.execute(select(FoodItem).where(FoodItem.id == food_item_id))
     food = result.scalars().first()
@@ -1306,7 +1306,7 @@ async def patch_recipe_tags(
     body: RecipeTagsPatchRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     unknown = (set(body.avoid_tags) | set(body.prefer_tags)) - VALID_TAGS
     if unknown:
@@ -1521,7 +1521,7 @@ Required format:
 async def get_dashboard(
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Aggregated stats for the doctor's home dashboard.
@@ -1626,7 +1626,7 @@ async def get_dashboard(
 async def complete_tour(
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Doctor finishes or skips the product tour — both call this identically.
@@ -1651,7 +1651,7 @@ async def record_patient_visit(
     body: RecordVisitRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Record a physical clinic visit for a patient using their Token 2.
@@ -1684,8 +1684,8 @@ async def record_patient_visit(
     if pv is None:
         raise HTTPException(
             status_code=400,
-            detail="No active visit cycle found for this patient. "
-                   "Please ensure the patient's subscription is active.",
+            detail="This patient has no open visit period. "
+                   "One starts when their access is active.",
         )
 
     # ── TOKEN 2 VERIFICATION — fraud prevention ────────────────────────────
@@ -1743,7 +1743,7 @@ async def flag_visit(
     body: FlagVisitRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Flag a visit when the patient forgot their phone and can't show Token 2.
@@ -1810,7 +1810,7 @@ async def list_flagged_visits(
     answered_only: bool = False,
     limit: int = 50,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Visits this doctor flagged, with whatever the patient answered.
@@ -1870,7 +1870,7 @@ async def get_patient_visits(
     patient_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Visit cycles that have started, newest first. Never the visit code: it proves the patient is there."""
     did = _doctor_id(request)
@@ -1895,7 +1895,7 @@ async def request_renewal(
     patient_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Patient-triggered renewal request. Sets renewal_requested flag."""
     did = _doctor_id(request)
@@ -1923,7 +1923,7 @@ async def approve_renewal(
     patient_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Doctor approves a single patient's renewal.
@@ -1966,7 +1966,7 @@ async def approve_renewal(
 async def approve_all_renewals(
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Bulk approve all pending renewal requests for this doctor's patients."""
     did = _doctor_id(request)
@@ -1999,7 +1999,7 @@ async def approve_all_renewals(
 async def get_pending_renewals(
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Return all patients with a pending renewal request for this doctor."""
     did = _doctor_id(request)
@@ -2080,7 +2080,7 @@ async def get_meal_config(
     patient_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     await _get_patient_for_doctor(patient_id, did, session)
@@ -2112,7 +2112,7 @@ async def patch_meal_config(
     body: MealConfigRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     patient = await _get_patient_for_doctor(patient_id, did, session)
@@ -2178,7 +2178,7 @@ async def pin_dish(
     body: DishPrefRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     await _get_patient_for_doctor(patient_id, did, session)
@@ -2213,7 +2213,7 @@ async def block_dish(
     body: DishPrefRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     await _get_patient_for_doctor(patient_id, did, session)
@@ -2247,7 +2247,7 @@ async def unpin_dish(
     food_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     await _get_patient_for_doctor(patient_id, did, session)
@@ -2274,7 +2274,7 @@ async def unblock_dish(
     food_id: int,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     did = _doctor_id(request)
     await _get_patient_for_doctor(patient_id, did, session)
@@ -2311,7 +2311,7 @@ async def data_review_dishes(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Read-only dish list for review. Excludes soft-deleted (merged-away) rows."""
     stmt = select(FoodItem).where(FoodItem.deleted_at.is_(None))
@@ -2331,7 +2331,7 @@ async def data_review_flag(
     body: DishFlagRequest,
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Flag a dish value as wrong (required reason) — creates a pending DataChangeRequest.
     This is the ONLY write a doctor can make against shared master data."""
@@ -2363,7 +2363,7 @@ async def data_review_flag(
 async def data_review_my_flags(
     request: Request,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """The doctor's own flags + their current status (not the cross-doctor audit log)."""
     rows = (await session.execute(

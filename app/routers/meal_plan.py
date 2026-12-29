@@ -64,7 +64,7 @@ def _portion(dishes: list[dict]) -> float:
 @router.get("/week")
 async def get_week_plan(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """The week's combinations, by day and meal, that this patient can choose from."""
     from collections import defaultdict
@@ -181,7 +181,7 @@ async def get_week_plan(
 async def get_plan_history(
     limit: int = 10,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Returns metadata of past and current diet plans, newest first.
@@ -229,7 +229,7 @@ def shopping_category(name: str) -> str:
 @router.get("/shopping-list")
 async def get_shopping_list(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     What the patient still needs to buy, derived live from the plan.
@@ -317,7 +317,7 @@ async def get_shopping_list(
 @router.post("/shopping-list/toggle")
 async def toggle_ingredient_at_home(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
     ingredient_name: str = Query(..., min_length=1),
     at_home: bool = Query(...),
 ):
@@ -477,7 +477,7 @@ async def _use_from_pantry(
 @router.get("/pantry")
 async def get_pantry(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
     search: str | None = Query(None, max_length=100),
 ):
     quantities = await _pantry_quantities(session, current_user.id)
@@ -520,7 +520,7 @@ async def get_pantry(
 @router.post("/pantry/toggle")
 async def toggle_pantry_item(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
     ingredient_id: int = Query(...),
     have: bool = Query(...),
     quantity_g: float | None = Query(None, ge=0, le=100_000),
@@ -555,7 +555,7 @@ def _suggestion_plan(condition: str):
 @router.get("/pantry/suggestions")
 async def pantry_suggestions(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     have_ids = await _pantry_have_ids(session, current_user.id)
     plans, seen_cols = [], set()
@@ -606,7 +606,7 @@ class ConfirmChoiceInput(BaseModel):
 async def confirm_meal_choice(
     body: ConfirmChoiceInput,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Records the combination a patient picked for a meal (plan-time, not a consumption log).
@@ -696,7 +696,7 @@ async def confirm_meal_choice(
 async def get_daily_choices(
     plan_date: date,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Returns confirmed meal choices for the patient on a given date.
@@ -769,7 +769,7 @@ async def get_daily_choices(
 async def get_combo_dishes(
     combo_id: int,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Returns enriched dish data for a weekly combo — per-dish macros + ingredients.
@@ -820,7 +820,7 @@ async def get_combo_dishes(
 @router.get("/beverages")
 async def list_beverages(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Lists beverage options for ad-hoc patient logging.

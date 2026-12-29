@@ -55,7 +55,7 @@ export function MfaSetupPanel() {
               : 'Ask for a code from your phone as well as your password. Patient records stay safe even if someone learns your password.'}
           </p>
           {enabled === undefined ? null : enabled ? (
-            <div className="inline"><Done>On</Done><Button variant="danger" onClick={() => { setCode(''); setStep('disabling'); }}>Turn off</Button></div>
+            <div className="hrow"><Done>On</Done><Button variant="danger" onClick={() => { setCode(''); setStep('disabling'); }}>Turn off</Button></div>
           ) : (
             <div><Button busy={setup.isPending} onClick={() => setup.mutate()}>Turn on</Button></div>
           )}
@@ -70,7 +70,7 @@ export function MfaSetupPanel() {
             <QRCodeSVG value={totpUri} size={180} />
           </div>
           {codeField('totp-code-enable')}
-          <div className="inline">
+          <div className="hrow">
             <Button type="submit" variant="primary" busy={confirm.isPending} disabled={code.length !== 6}>Turn on</Button>
             <Button variant="outline" onClick={close}>Cancel</Button>
           </div>
@@ -81,7 +81,7 @@ export function MfaSetupPanel() {
         <form className="form" style={{ marginTop: 6 }} onSubmit={e => { e.preventDefault(); disable.mutate(); }}>
           <p className="muted">Type a code from your authenticator app to turn this off. After that, your password alone opens your account.</p>
           {codeField('totp-code-disable')}
-          <div className="inline">
+          <div className="hrow">
             <Button type="submit" variant="destructive" busy={disable.isPending} disabled={code.length !== 6}>Turn off</Button>
             <Button variant="outline" onClick={close}>Cancel</Button>
           </div>

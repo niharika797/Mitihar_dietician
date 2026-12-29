@@ -56,7 +56,7 @@ export function ProfileTab({ patient: p }: { patient: PatientSummary }) {
         ['Joined', p.user_type === 'doctor_assigned' ? 'With your doctor code' : 'On their own'],
         ['Meals a day', p.meals_per_day],
         ['Patient ID', p.token_1
-          ? <span className="inline" style={{ alignItems: 'center', justifyContent: 'end' }}><span className="code">{p.token_1}</span><Button size="sm" onClick={copyId}><Copy aria-hidden />Copy</Button></span>
+          ? <span className="hrow" style={{ alignItems: 'center', justifyContent: 'end' }}><span className="code">{p.token_1}</span><Button size="sm" onClick={copyId}><Copy aria-hidden />Copy</Button></span>
           : none('None yet')],
       ]} />
     </div>

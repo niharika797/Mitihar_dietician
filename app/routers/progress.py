@@ -33,7 +33,7 @@ async def post_log_meal(
     request: Request,
     meal: MealLogCreate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Log a meal consumed by the user."""
     await log_meal(session, current_user.id, meal.model_dump())
@@ -47,7 +47,7 @@ async def post_log_water(
     request: Request,
     water: WaterLogCreate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Log water intake."""
     await log_water(session, current_user.id, water.glasses)
@@ -60,7 +60,7 @@ async def post_log_steps(
     request: Request,
     steps: StepsLogCreate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Log daily steps."""
     await log_steps(session, current_user.id, steps.steps)
@@ -80,7 +80,7 @@ async def post_log_weight(
     request: Request,
     weight: WeightLogCreate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Log current weight (once per 28 days; same-day corrections allowed)."""
     await check_weight_update_allowed(session, current_user)
@@ -95,7 +95,7 @@ async def post_log_activity(
     request: Request,
     activity: ActivityLogCreate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Log daily activity."""
     await log_activity(session, current_user.id, activity.model_dump())
@@ -113,7 +113,7 @@ async def get_weight(
 @router.get("/today")
 async def get_today_stats(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Get summarised stats for today — the target is the one the plan is built for."""
     summary = await get_today_summary(session, current_user.id)
@@ -145,7 +145,7 @@ async def get_today_stats(
 @router.get("/weekly")
 async def get_weekly_stats(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Get weekly progress summary."""
     daily_data = await get_weekly_summary(session, current_user.id)
@@ -167,7 +167,7 @@ async def edit_meal_log(
     log_id: int,
     data: MealLogUpdate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Edit a logged meal. Only allowed within 24 hours of logging."""
     try:
@@ -189,7 +189,7 @@ async def edit_meal_log(
 async def remove_meal_log(
     log_id: int,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Delete a logged meal. Only allowed within 24 hours of logging."""
     try:
@@ -208,7 +208,7 @@ async def remove_meal_log(
 async def update_water_log(
     water: WaterLogCreate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Overwrite today's water glass count (replaces, does not add)."""
     from ..services.progress_service import _get_or_create_progress
@@ -224,7 +224,7 @@ async def update_water_log(
 async def update_steps_log(
     steps: StepsLogCreate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Overwrite today's step count (replaces, does not add)."""
     from ..services.progress_service import _get_or_create_progress
@@ -240,7 +240,7 @@ async def update_steps_log(
 async def update_weight_log(
     weight: WeightLogCreate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Overwrite today's logged weight (once per 28 days; same-day corrections allowed)."""
     await check_weight_update_allowed(session, current_user)
@@ -258,7 +258,7 @@ async def update_weight_log(
 @router.delete("/log/water")
 async def delete_water_log(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Reset today's water log to 0."""
     from ..services.progress_service import _get_or_create_progress
@@ -273,7 +273,7 @@ async def delete_water_log(
 @router.delete("/log/steps")
 async def delete_steps_log(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Reset today's step log to 0."""
     from ..services.progress_service import _get_or_create_progress
@@ -292,7 +292,7 @@ async def rate_meal(
     request: Request,
     body: MealRateRequest,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Patient rates a meal serving +1 (liked) or -1 (disliked).
@@ -346,7 +346,7 @@ async def rate_meal(
 @router.get("/meal/ratings", response_model=list[MealRatingResponse])
 async def get_my_ratings(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Return all meal ratings for the current patient.
@@ -368,7 +368,7 @@ async def get_my_ratings(
 async def get_weight_history_endpoint(
     days: int = 30,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Return weight entries for last N days (default 30). Max 365."""
     days = min(max(days, 1), 365)
@@ -381,7 +381,7 @@ async def get_weight_history_endpoint(
 @router.get("/weekly-report")
 async def get_weekly_report_endpoint(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Full 7-day report — daily breakdown + totals + averages vs the daily calorie target."""
     report = await get_weekly_report(session, current_user.id, current_user.daily_calorie_target)
@@ -393,7 +393,7 @@ async def get_weekly_report_endpoint(
 @router.get("/streak")
 async def get_streak(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Return current consecutive logging streak and store it on today's ProgressLog."""
     streak = await calculate_and_store_streak(session, current_user.id)
@@ -406,7 +406,7 @@ async def get_streak(
 async def get_weekly_adherence(
     days: int = 7,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Returns adherence percentage for the last N days (default 7, max 30).

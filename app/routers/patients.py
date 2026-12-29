@@ -71,7 +71,7 @@ async def onboard_patient(
     body: OnboardingRequest,
     background_tasks: BackgroundTasks,
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Complete patient profile. Calculates and STORES bmi, bmr, tdee on the row.
@@ -148,7 +148,7 @@ async def onboard_patient(
 async def activate_subscription(
     body: ActivationRequest,
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Start or extend a subscription with a doctor's code: the one typed here, else the one
@@ -205,7 +205,7 @@ async def activate_subscription(
 async def request_doctor(
     body: DoctorRequestBody,
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Patient requests to connect with a doctor (alternative to subscription code).
@@ -254,7 +254,7 @@ async def request_doctor(
 @router.get("/request-status")
 async def get_request_status(
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Patient polls this to check if their doctor connection request was accepted.
@@ -288,7 +288,7 @@ async def list_doctors(
     request: Request,
     search: str | None = None,
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Public doctor directory for patients. Returns all active doctors.
@@ -316,7 +316,7 @@ async def list_doctors(
 @router.get("/my-visit")
 async def get_my_visit(
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Return the patient's most recent active PatientVisit row (Token 2 details).
@@ -360,7 +360,7 @@ async def get_my_visit(
 @router.post("/disclaimer", status_code=200)
 async def accept_disclaimer(
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Patient taps 'I Understand' on the disclaimer screen.
@@ -381,7 +381,7 @@ async def accept_disclaimer(
 @router.patch("/tour-complete", status_code=200)
 async def complete_tour(
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Patient finishes or skips the product tour — both call this identically.
@@ -405,7 +405,7 @@ async def complete_tour(
 @router.post("/request-renewal", status_code=200)
 async def patient_request_renewal(
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Patient requests subscription renewal from their assigned doctor.
@@ -432,7 +432,7 @@ async def patient_request_renewal(
 @router.get("/pending-visits")
 async def list_pending_visits(
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Visits the doctor flagged that this patient has not yet responded to.
@@ -479,7 +479,7 @@ async def respond_to_pending_visit(
     approval_id: int,
     body: RespondVisitRequest,
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Approve or reject a doctor-flagged visit.

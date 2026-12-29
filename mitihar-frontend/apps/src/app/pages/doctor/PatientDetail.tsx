@@ -24,14 +24,14 @@ const TABS = [
 ] as const;
 type Tab = typeof TABS[number][0];
 
-function Facts({ patient: p }: { patient: PatientSummary }) {
+function Facts({ patient: p, named }: { patient: PatientSummary; named: boolean }) {
   const age = ageFrom(p.date_of_birth);
   const days = accessDays(p);
   const conditions = [...new Set([p.health_condition, ...p.medical_conditions].filter((c): c is string => !!c))];
   return (
     <>
       {p.food_allergies.length > 0 && <Flag red>Allergic to {listWords(p.food_allergies)}</Flag>}
-      <span>{p.name}{age !== null && `, ${age}`}</span>
+      {named ? <span>{p.name}{age !== null && `, ${age}`}</span> : age !== null && <span>Age {age}</span>}
       {p.diet_type && <span>{dietLabel(p.diet_type)}</span>}
       {conditions.length > 0 && <span>{listWords(conditions)}</span>}
       <span>{days === null ? 'Access not started' : days <= 0 ? 'Access has ended' : `${plural(days, 'day')} of access left`}</span>
@@ -100,7 +100,7 @@ export function PatientDetail() {
 
   return (
     <>
-      <PageHead back={back} title={title} action={action} facts={<Facts patient={patient} />}
+      <PageHead back={back} title={title} action={action} facts={<Facts patient={patient} named={title !== patient.name} />}
         tabs={<Tabs label="Patient" options={TABS} value={tab} onChange={setTab} />} />
       <div className="work"><div className="wide">
         {tab === 'profile' && <ProfileTab patient={patient} />}

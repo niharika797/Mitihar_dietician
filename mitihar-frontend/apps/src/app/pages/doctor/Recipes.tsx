@@ -85,7 +85,7 @@ export function Recipes() {
                   <tr key={r.id}>
                     <th scope="row">
                       <span className="name wrap">{r.recipe_name}</span>
-                      <div className="muted">{slotLabel(r.slot_type)}{r.meal_time_tags.length > 0 && ` for ${listWords(r.meal_time_tags).toLowerCase()}`}</div>
+                      <div className="muted">{slotLabel(r.slot_type)}{r.meal_time_tags.length > 0 && ` for ${listWords(r.meal_time_tags).toLowerCase().replace(/_/g, ' ')}`}</div>
                       {r.avoid_tags.length > 0 && <div className="muted">Avoid with: {tagWords(r.avoid_tags, AVOID)}</div>}
                       {r.prefer_tags.length > 0 && <div className="muted">Good for: {tagWords(r.prefer_tags, PREFER)}</div>}
                     </th>

@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 @router.get("/me", response_model=PatientProfileResponse)
 @limiter.limit("100/minute")
 async def get_user_profile(
-    request: Request, current_user: Patient = Depends(get_current_user), session: AsyncSession = Depends(get_db),
+    request: Request, current_user: Patient = Depends(get_current_user), session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Get current user full profile — includes subscription, token, disclaimer status."""
     return await profile_response(session, current_user)
@@ -46,7 +46,7 @@ async def get_user_bmi(current_user: Patient = Depends(get_current_user)):
 async def update_user_profile(
     update_data: UserUpdate,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Update current user profile. Auto-recalculates BMI/BMR/TDEE if weight or height changes."""
     data = update_data.model_dump(exclude_unset=True)
@@ -134,7 +134,7 @@ async def get_notification_preferences(
 async def update_notification_preferences(
     body: NotificationPreferencesBody,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Merge incoming preference flags into the patient's notification_preferences JSONB."""
     from sqlalchemy import update as sa_update
@@ -158,7 +158,7 @@ class DeleteAccountRequest(BaseModel):
 async def delete_my_account(
     body: DeleteAccountRequest,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     hit_key_limit("delete-account", str(current_user.id), "5/15 minutes")
     if body.google_id_token:

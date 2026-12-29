@@ -62,7 +62,7 @@ export function WeeklySummaryTab({ patientId }: { patientId: number }) {
         </table>
       </section>
 
-      {(data.dish_frequency ?? []).length > 0 && (
+      {chosen > 0 && (
         <div className="split" style={{ paddingTop: 0 }}>
           <section>
             <h2>Dishes picked again and again</h2>

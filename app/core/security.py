@@ -162,7 +162,7 @@ def issued_before_password_change(payload: dict, user) -> bool:
 
 async def get_current_patient(
     token: str = Depends(oauth2_scheme),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Subscription enforcement is handled by SubscriptionCheckMiddleware, not here."""
     patient = await _load_account("patient", _decode_jwt(token), session)
@@ -177,21 +177,21 @@ async def get_current_patient(
 
 async def get_current_doctor(
     token: str = Depends(oauth2_scheme),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     return await _load_account("doctor", _decode_jwt(token), session)
 
 
 async def get_current_admin(
     token: str = Depends(oauth2_scheme),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     return await _load_account("admin", _decode_jwt(token), session)
 
 
 async def get_current_account(
     token: str = Depends(oauth2_scheme),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """(role, account) for routes that every role uses."""
     payload = _decode_jwt(token)

@@ -49,9 +49,9 @@ const ACTION_NAMES: Record<string, string> = {
   hard_delete_food: 'Deleted a dish for good', soft_delete: 'Removed a dish',
   // doctors and accounts
   create_doctor: 'Added a doctor', update_doctor: "Changed a doctor's details", activate_doctor: 'Activated a doctor',
-  deactivate_doctor: 'Deactivated a doctor', delete_doctor: 'Deleted a doctor',
+  deactivate_doctor: 'Deactivated a doctor', delete_doctor: 'Removed a doctor',
   logout: 'Signed out', change_password: 'Changed password',
-  data_request_approve: 'Approved a correction', data_request_reject: 'Rejected a correction',
+  flag_visit: 'Asked to confirm a visit', get_weekly_summary: 'Viewed a weekly summary', data_request_approve: 'Approved a correction', data_request_reject: 'Rejected a correction',
 };
 export const actionLabel = named(ACTION_NAMES);
 /** For a filter. The server matches part of a name, so "soft_delete" also finds "soft_delete_food". */

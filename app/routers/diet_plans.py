@@ -20,7 +20,7 @@ diet_plan_service = DietPlanService()
 @router.get("/my-plan", response_model=DietPlan)
 async def get_my_diet_plan(
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """The plan the patient may see. A plan that still waits for the doctor is not shown."""
     rec, _ = await visible_plan(session, current_user)
@@ -34,7 +34,7 @@ async def get_my_diet_plan(
 async def generate_diet_plan(
     request: Request,
     current_user: Patient = Depends(get_current_user),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Generate a new 7-day diet plan for the current user (or return this week's stored plan).

@@ -80,7 +80,7 @@ export function Pick<T extends string | number>({ label, options, value, onChang
     <label className="pick">
       {label}
       <span>
-        <select className="inp" value={value} onChange={e => onChange(options.find(([v]) => String(v) === e.target.value)![0])}>
+        <select className="inp" aria-label={label} value={value} onChange={e => onChange(options.find(([v]) => String(v) === e.target.value)![0])}>
           {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
         </select>
         <ChevronDown aria-hidden />

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import * as Dialog from '@radix-ui/react-dialog';
 import { Command } from 'cmdk';
 import { KeyRound, Search, User, type LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router';
@@ -39,6 +40,8 @@ export function CommandPalette({ open, onClose, role, pages }: CommandPalettePro
   return (
     <Command.Dialog open={open} onOpenChange={o => { if (!o) onClose(); }} label="Search"
       overlayClassName="modal-back" contentClassName="modal palette">
+      <Dialog.Title className="sr">Search</Dialog.Title>
+      <Dialog.Description className="sr">Type, then choose a result with the arrow keys and Enter.</Dialog.Description>
       <div className="find">
         <Search aria-hidden />
         <Command.Input value={search} onValueChange={setSearch} className="inp"

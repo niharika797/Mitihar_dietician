@@ -310,7 +310,7 @@ function PlanNote({ patientId, first }: { patientId: number; first: string }) {
           <Field id="plan-note" label="Note" hint={`${first} sees this with the plan.`}>
             <textarea id="plan-note" className="inp" rows={3} autoFocus value={draft} onChange={e => setDraft(e.target.value)} />
           </Field>
-          <div className="inline">
+          <div className="hrow">
             <Button variant="primary" busy={save.isPending} onClick={() => save.mutate(draft)}>Save note</Button>
             <Button variant="outline" onClick={() => setDraft(null)}>Cancel</Button>
           </div>

@@ -201,7 +201,7 @@ export function RecipeForm({ mealTime = 'Breakfast', dietType = 'Vegetarian', su
         </label>
       </div>
 
-      <div className="inline">
+      <div className="hrow">
         <Button type="submit" variant="primary" disabled={contains === null} busy={save.isPending}>{submitLabel}</Button>
         <Button variant="outline" onClick={onCancel}>Cancel</Button>
         {contains === null && name.trim().length > 2 && <p className="hint">Answer “Contains” to save.</p>}

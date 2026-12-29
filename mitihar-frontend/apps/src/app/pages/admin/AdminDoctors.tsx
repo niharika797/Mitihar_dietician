@@ -24,8 +24,8 @@ const ASK = {
     text: (d: DoctorAdminView) => `${d.name} is signed out and cannot sign in. Their patients stay with them, so nobody can approve plans for those patients until the doctor is active again.`,
   },
   delete: {
-    title: 'Delete this doctor?', button: 'Delete', done: 'Doctor deleted',
-    text: (d: DoctorAdminView) => `${d.name} is removed, and all their patients lose their doctor. This cannot be undone.`,
+    title: 'Remove this doctor?', button: 'Remove', done: 'Doctor removed',
+    text: (d: DoctorAdminView) => `${d.name} is signed out and cannot sign in. All their patients lose their doctor and their access, and this cannot be undone. The doctor stays in the list as inactive.`,
   },
 };
 
@@ -94,7 +94,7 @@ export function AdminDoctors() {
                     <td className="num full">
                       <div className="acts">
                         <Button size="sm" aria-label={`Edit ${d.name}`} onClick={() => setForm(d)}>Edit</Button>
-                        {(d.is_active ? ['deactivate', 'delete'] as const : ['activate', 'delete'] as const).map(action => (
+                        {(d.is_active ? ['deactivate', 'delete'] as const : d.patient_count ? ['activate', 'delete'] as const : ['activate'] as const).map(action => (
                           <Button key={action} size="sm" variant={action === 'activate' ? 'soft' : 'danger'} disabled={change.isPending}
                             aria-label={`${ASK[action].button} ${d.name}`} onClick={() => setAsking({ action, doctor: d })}>{ASK[action].button}</Button>
                         ))}

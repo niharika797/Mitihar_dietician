@@ -93,7 +93,7 @@ function Visits() {
           ['Platform share, 2%', rupees(data.total_royalty)],
         ]} />
         {year && (
-          <Figures title={`Financial year ${year.financial_year ?? year.year}`} rows={[
+          <Figures title={`Financial year ${(year.financial_year ?? String(year.year)).replace(/^FY /, '')}`} rows={[
             ['Charged visits', year.ytd_consultations.toLocaleString('en-IN')],
             ['Billed', rupees(year.ytd_revenue)],
             ['Platform share, 2%', rupees(year.royalty_pool_6pct)],

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Link } from 'react-router';
 import { ChevronLeft } from 'lucide-react';
 import { cn } from '../ui/utils';
@@ -47,8 +47,14 @@ export function Tabs<T extends string>({ label, options, value, onChange }: {
   value: T;
   onChange: (value: T) => void;
 }) {
+  const nav = useRef<HTMLElement>(null);
+  // On a phone the row scrolls sideways: keep the open tab in view
+  useEffect(() => {
+    const tab = nav.current?.querySelector<HTMLElement>('[aria-current]');
+    if (nav.current && tab) nav.current.scrollLeft = tab.offsetLeft - (nav.current.clientWidth - tab.offsetWidth) / 2;
+  }, [value]);
   return (
-    <nav className="tabs" aria-label={label}>
+    <nav className="tabs" aria-label={label} ref={nav}>
       {options.map(([v, text]) => (
         <button key={v} type="button" aria-current={v === value ? 'page' : undefined} onClick={() => onChange(v)}>{text}</button>
       ))}

@@ -62,7 +62,7 @@ export function MealConfigTab({ patientId, patientName }: { patientId: number; p
           <p role="status" className={total === PLANNED ? 'muted' : 'err'}>
             {total === PLANNED ? `Total ${total}%` : `Total ${total}%. ${total > PLANNED ? 'Take away' : 'Add'} ${Math.abs(total - PLANNED)}% to reach ${PLANNED}%.`}
           </p>
-          <div className="inline">
+          <div className="hrow">
             <Button type="submit" variant="primary" busy={save.isPending} disabled={total !== PLANNED}>Save and make a new plan</Button>
             <Button variant="outline" disabled={save.isPending} onClick={() => save.mutate(null)}>Use the usual split</Button>
           </div>

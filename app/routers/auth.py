@@ -167,7 +167,7 @@ def _decode_partial_token(token: str, expected_role: str) -> dict:
 async def register(
     request: Request,
     user_data: UserCreate,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Register a new patient.
@@ -327,7 +327,7 @@ async def admin_mfa_login(
     request: Request,
     response: Response,
     body: MFALoginRequest,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Step-2 of admin MFA login.
@@ -364,7 +364,7 @@ async def admin_mfa_login(
 @router.post("/admin/mfa-setup")
 async def admin_mfa_setup(
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Generate and store a new TOTP secret for the admin.
@@ -395,7 +395,7 @@ class MFAConfirmRequest(BaseModel):
 async def admin_mfa_confirm(
     body: MFAConfirmRequest,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Confirm MFA setup by verifying a live TOTP code.
@@ -416,7 +416,7 @@ async def admin_mfa_confirm(
 async def admin_mfa_disable(
     body: MFAConfirmRequest,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Disable MFA on admin account. Requires a valid TOTP code to confirm identity."""
     if not admin.mfa_enabled:
@@ -440,7 +440,7 @@ async def admin_mfa_disable(
 async def refresh_token(
     request: Request,
     response: Response,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Refresh access token. Refresh tokens are single-use: every call returns a new one.
@@ -521,7 +521,7 @@ class GoogleTokenRequest(BaseModel):
 async def google_verify(
     request: Request,
     body: GoogleTokenRequest,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Mobile / SPA Google Sign-In endpoint.
@@ -640,7 +640,7 @@ async def doctor_mfa_login(
     request: Request,
     response: Response,
     body: MFALoginRequest,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Step-2 of doctor MFA login.
@@ -675,7 +675,7 @@ async def doctor_mfa_login(
 @router.post("/doctor/mfa-setup")
 async def doctor_mfa_setup(
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Generate and store a new TOTP secret for the doctor.
@@ -702,7 +702,7 @@ async def doctor_mfa_setup(
 async def doctor_mfa_confirm(
     body: MFAConfirmRequest,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Confirm MFA setup by verifying a live TOTP code.
@@ -723,7 +723,7 @@ async def doctor_mfa_confirm(
 async def doctor_mfa_disable(
     body: MFAConfirmRequest,
     doctor: Doctor = Depends(get_current_doctor),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Disable MFA on doctor account. Requires a valid TOTP code to confirm identity."""
     if not doctor.mfa_enabled:
@@ -747,7 +747,7 @@ async def doctor_mfa_disable(
 async def logout(
     request: Request,
     response: Response,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Server-side logout (doctor, admin and patient).
@@ -897,7 +897,7 @@ async def _create_email_verification_token(session: AsyncSession, patient_id: in
 async def verify_email(
     request: Request,
     token: str,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Confirm a patient's email address via the link emailed on registration.
@@ -944,7 +944,7 @@ async def verify_email(
 @limiter.limit("3/minute")
 async def resend_verification_email(
     request: Request,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
     patient=Depends(get_current_patient),
 ):
     """
@@ -999,7 +999,7 @@ async def change_password(
     response: Response,
     body: ChangePasswordRequest,
     account=Depends(get_current_account),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Any role. Signs out every other session and returns new tokens for this one."""
     role, user = account
@@ -1025,7 +1025,7 @@ async def my_staff_account(account=Depends(get_current_account)):
 async def forgot_password(
     request: Request,
     body: ForgotPasswordRequest,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Initiate the password-reset flow for a patient.
@@ -1082,7 +1082,7 @@ async def forgot_password(
 async def reset_password(
     request: Request,
     body: ResetPasswordRequest,
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Complete the password-reset flow using the token from the reset email.
@@ -1148,7 +1148,7 @@ class FCMTokenRequest(BaseModel):
 async def register_fcm_token(
     body: FCMTokenRequest,
     patient: Patient = Depends(get_current_patient),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     from sqlalchemy import update as sa_update
     await session.execute(

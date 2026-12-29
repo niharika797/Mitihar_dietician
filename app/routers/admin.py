@@ -38,7 +38,7 @@ async def create_doctor(
     body: CreateDoctorRequest,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Create a new doctor account with hashed password."""
     doctor = Doctor(
@@ -75,7 +75,7 @@ async def list_doctors(
     limit: int = Query(default=500, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     result = await session.execute(
         select(Doctor, select(func.count(Patient.id)).where(Patient.doctor_id == Doctor.id).scalar_subquery())
@@ -92,7 +92,7 @@ async def update_doctor(
     body: UpdateDoctorRequest,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     result = await session.execute(select(Doctor).where(Doctor.id == doctor_id))
     doctor = result.scalars().first()
@@ -126,7 +126,7 @@ async def update_doctor(
 @router.get("/stats", response_model=PlatformStats)
 async def get_stats(
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     total_patients = (await session.execute(
         select(func.count(Patient.id))
@@ -183,7 +183,7 @@ async def list_patients(
     page_size: int = Query(default=20, ge=1, le=100),
     search: Optional[str] = Query(default=None, max_length=100),
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Platform-wide patient list with optional name/email search and pagination."""
     from sqlalchemy import or_
@@ -212,7 +212,7 @@ async def deactivate_doctor(
     doctor_id: int,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     result = await session.execute(
         select(Doctor).where(Doctor.id == doctor_id)
@@ -245,7 +245,7 @@ async def activate_doctor(
     doctor_id: int,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Undo a deactivation. Patients who stayed with the doctor are still connected."""
     doctor = await session.get(Doctor, doctor_id)
@@ -267,7 +267,7 @@ async def activate_doctor(
 async def get_doctor_detail(
     doctor_id: int,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Full doctor profile including patient count."""
     doctor_result = await session.execute(select(Doctor).where(Doctor.id == doctor_id))
@@ -291,7 +291,7 @@ async def delete_doctor(
     doctor_id: int,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Remove a doctor. All their patients are set to standalone + inactive.
@@ -334,7 +334,7 @@ async def get_audit_logs(
     actor_role: Optional[Literal["patient", "doctor", "admin"]] = Query(default=None),
     action: Optional[str] = Query(default=None, max_length=50),
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Paginated audit log viewer with optional filters."""
     stmt = select(AuditLog).order_by(AuditLog.created_at.desc())
@@ -369,7 +369,7 @@ async def admin_generate_codes(
     body: GenerateCodesAdminRequest,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Generate a batch of subscription codes for a specific doctor."""
     from datetime import timezone, timedelta
@@ -416,7 +416,7 @@ async def list_all_codes(
     doctor_id: Optional[int] = Query(default=None),
     is_used: Optional[bool] = Query(default=None),
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """View all subscription codes. Optional filter by doctor or used status."""
     stmt = select(SubscriptionCode).order_by(SubscriptionCode.created_at.desc())
@@ -437,7 +437,7 @@ async def override_subscription(
     status: str = Query(..., description="active | inactive"),
     days: int = Query(default=30, ge=1, le=365),
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Manually override a patient's subscription status.
@@ -480,7 +480,7 @@ async def list_food_items(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Food database management view. Filter by source, verified status and name."""
     stmt = select(FoodItem).where(FoodItem.deleted_at.is_(None)).order_by(FoodItem.created_at.desc(), FoodItem.id.desc())
@@ -507,7 +507,7 @@ async def approve_food_item(
     food_id: int,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Approve a doctor-submitted recipe. Makes it available for meal generation."""
     food_result = await session.execute(select(FoodItem).where(FoodItem.id == food_id))
@@ -562,7 +562,7 @@ async def reject_food_item(
     request: Request,
     reason: Optional[str] = Query(default=None),
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Reject and soft-delete a doctor-submitted recipe."""
     food_result = await session.execute(select(FoodItem).where(FoodItem.id == food_id))
@@ -589,7 +589,7 @@ async def delete_food_item(
     request: Request,
     hard: bool = Query(default=False, description="true = irreversible purge (test artifacts only)"),
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Soft-delete a food item (default): sets deleted_at, removing it from every pool while
     keeping the row + FKs intact. Pass ?hard=true only to permanently purge (e.g. test rows)."""
@@ -627,7 +627,7 @@ async def delete_food_item(
 @router.get("/billing")
 async def billing_overview(
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Platform-wide billing overview.
@@ -686,7 +686,7 @@ async def erase_patient_data(
     patient_id: int,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     DPDP Act compliance — right to erasure.
@@ -729,7 +729,7 @@ async def mark_doctor_paid(
     body: BillingMarkPaidRequest,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Record that a doctor has paid their invoice.
@@ -772,7 +772,7 @@ async def mark_doctor_paid(
 @router.get("/consultations")
 async def get_consultations(
     admin=Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Platform-wide consultation stats.
@@ -832,7 +832,7 @@ async def get_consultations(
 @router.get("/consultations/annual")
 async def get_annual_consultations(
     admin=Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """
     Financial-year totals (Apr 1 – Mar 31) with per-doctor tier assignments.
@@ -917,7 +917,7 @@ async def get_annual_consultations(
 @router.get("/renewals")
 async def get_pending_renewals(
     admin=Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Platform-wide list of all patients with pending renewal requests."""
     result = await session.execute(
@@ -948,7 +948,7 @@ async def admin_override_approve_renewal(
     patient_id: int,
     request: Request,
     admin=Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Admin manually approves a renewal if doctor is unresponsive."""
     from ..services.audit_service import log_action
@@ -992,7 +992,7 @@ async def hard_delete_patient(
     patient_id: int,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     from ..core.config import settings
 
@@ -1043,7 +1043,7 @@ async def list_data_requests(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Queue of data-change requests. Joins the dish name for context."""
     stmt = select(DataChangeRequest)
@@ -1078,7 +1078,7 @@ async def review_data_request(
     body: ReviewDecision,
     request: Request,
     admin: Admin = Depends(get_current_admin),
-    session: AsyncSession = Depends(get_db),
+    session: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Approve or reject a pending request. Approve applies nutrition values (from override_value,
     else new_value) to the target food_items row; it does NOT auto-verify — admin re-verifies via
