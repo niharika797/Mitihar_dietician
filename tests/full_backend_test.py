@@ -224,12 +224,13 @@ if doctor_code and patient_token:
     })
     patient_token = r2.json().get("access_token", patient_token)
 
-# Onboarding
+# Onboarding. This patient is reused between runs, and a new weight is refused for 28 days.
+saved = httpx.get(f"{BASE}/users/me", headers=hdr(patient_token)).json().get("weight_kg")
 r = httpx.post(f"{BASE}/patients/onboarding", headers=hdr(patient_token), json={
     "date_of_birth": "1995-06-15",
     "gender": "Female",
     "height_cm": 163.0,
-    "weight_kg": 58.0,
+    "weight_kg": float(saved or 58.0),
     "health_goals": ["weight_loss"],
     "medical_conditions": [],
     "food_allergies": ["None"],

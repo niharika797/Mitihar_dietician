@@ -1234,3 +1234,19 @@ refs to soft-deleted dishes + 1 dangling id 3718 (JSONB snapshots, display safe)
 - Tools: `python-jose` replaced by `pyjwt`, vulnerable packages updated, required type check, database tests in CI, server image without root.
 - Phone app: sign-up, session, app lock, profile editing, screen-reader labels, no Android backup of health answers.
 - Tests added: `test_dish_safety`, `test_correct_dish_data`, `test_plan_allergens_db`, `test_dish_flow_db`, `test_account_security_db`, `test_billing_db`, `test_privacy_db`, `test_weekly_job_db`, patient app `signup.spec.ts`.
+
+---
+
+## Dashboard redesign, design A (2026-12-29)
+
+**Status:** done on `feat/dashboard-redesign`, not pushed.
+
+- Look: teal header with the page's main message and its one main button, flat lists, Inter, light and dark. Styles are in `styles/dashboard.css`.
+- Shared parts: `layout/Shell`, `layout/PageHead`, `ui/bits`, `ui/Modal`, `lib/labels` (plain words for database values), `lib/needs` (who needs the doctor first, checked by `needs.check.mjs`).
+- Server: the patient and doctor lists return plan status, last food log, allergens and patient counts (`test_dashboard_lists_db.py`).
+- Bug found while testing: FastAPI committed after the answer was sent, so a list refreshed at once could miss the new row, and a failed save looked like success. Every `Depends(get_db)` now uses `scope="function"`; `test_commit_before_answer.py` fails if a route forgets it.
+- "Delete doctor" is now "Remove": the server keeps the doctor as inactive and disconnects the patients.
+- Below 960 px the menu moves to the bottom and tables become stacked rows.
+- `full_backend_test.py` sends the patient's saved weight at sign-up, because a new weight is refused for 28 days.
+- Known: `patient_requests.requested_at` has a default in the model but not in the database (the app sets it, so nothing breaks).
+- Unused since before this work: `ProgressTab.tsx`, `ProgressCharts.tsx`, `ui/Card.tsx`, `data/mockData.ts`.

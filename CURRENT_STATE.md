@@ -1,7 +1,7 @@
 # Current state (2026-12-29)
 
-Dashboard redesign (design A) is half built on `feat/dashboard-redesign`, local only. Done: colours, `Shell`, `PageHead`,
-`ui/bits`, `Modal`, `lib/labels`, `lib/needs`, Patients page (not yet looked at in a browser). Every other page still needs rewriting.
+Dashboard redesign (design A) is finished on `feat/dashboard-redesign`, which also holds the audit fixes. Local only, not pushed.
+Every doctor and admin page was click-tested at desktop size and checked at phone, tablet and desktop widths, light and dark.
 Branch `fix/audit-2026-12`, local only, not pushed. Audit items are fixed, partly fixed, held or waiting for a decision; see the
 Status column in `AUDIT.md` (local file, never commit it).
 
