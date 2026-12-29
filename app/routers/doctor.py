@@ -803,8 +803,9 @@ async def swap_weekly_combo(
     """
     Regenerate one WeeklyCombo's dishes, excluding every dish already shown
     for this (slot_date, meal_type) across all 4 combos — including the one
-    being swapped — so the new pick is guaranteed distinct. Records a
-    doctor_meal_overrides row for the RL training corpus.
+    being swapped — so the new pick is guaranteed distinct. Only the side dish
+    may stay, when no other one is left. Records a doctor_meal_overrides row
+    for the RL training corpus.
 
     Note: doctor_meal_overrides has no recommendation_id/slot_date/old_dishes/
     new_dishes columns (R-1 only added patient_condition_snapshot/edit_reason/
@@ -867,6 +868,15 @@ async def swap_weekly_combo(
     blocked_food_ids = {p.food_item_id for p in prefs if p.preference_type == "block"}
     blocked_food_ids |= await unsafe_for_plan(session, build_user_data(pat))
 
+    # There are few salads and chutneys, so the four choices often use them all.
+    # Without this, one missing side dish refused the whole swap.
+    sides = [d for d in old_dishes if d["slot_type"] == "accompaniment"]
+    kept_sides = {
+        d["slot_type"]: d
+        for d, reasons in zip(sides, await dish_conflicts(session, pat, sides), strict=True)
+        if d.get("food_id") and d["food_id"] not in blocked_food_ids and not reasons
+    } if len(sides) < len(old_dishes) else {}
+
     new_dishes, ok = await meal_generator._fill_slot_dishes(
         session, slots, query_diet, pat.region, combo.meal_type, pat.health_condition or "Healthy",
         meal_target,
@@ -875,6 +885,7 @@ async def swap_weekly_combo(
         patient_avoid_tags=patient_avoid_tags,
         patient_prefer_tags=patient_prefer_tags,
         pinned_food_ids=frozenset(pinned_food_ids),
+        combo0_lookup=kept_sides,
     )
 
     if not ok or not new_dishes:
@@ -1796,7 +1807,7 @@ async def flag_visit(
         _log.getLogger(__name__).debug(f"notify_visit_flagged failed silently: {notif_exc}")
 
     return {
-        "message": "Visit flagged. The patient will receive a notification to confirm.",
+        "message": "Asked the patient to confirm. They will see it in the phone app.",
         "pending_visit_id": pending.id,
     }
 

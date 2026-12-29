@@ -1245,6 +1245,7 @@ refs to soft-deleted dishes + 1 dangling id 3718 (JSONB snapshots, display safe)
 - Shared parts: `layout/Shell`, `layout/PageHead`, `ui/bits`, `ui/Modal`, `lib/labels` (plain words for database values), `lib/needs` (who needs the doctor first, checked by `needs.check.mjs`).
 - Server: the patient and doctor lists return plan status, last food log, allergens and patient counts (`test_dashboard_lists_db.py`).
 - Bug found while testing: FastAPI committed after the answer was sent, so a list refreshed at once could miss the new row, and a failed save looked like success. Every `Depends(get_db)` now uses `scope="function"`; `test_commit_before_answer.py` fails if a route forgets it.
+- Bug found while testing: Swap worked on 7 of 84 choices, because it also needed an unused side dish. It now keeps the side dish when no other is left, unless that one is unsafe or left out for the patient (`test_dish_flow_db.py`).
 - "Delete doctor" is now "Remove": the server keeps the doctor as inactive and disconnects the patients.
 - Below 960 px the menu moves to the bottom and tables become stacked rows.
 - `full_backend_test.py` sends the patient's saved weight at sign-up, because a new weight is refused for 28 days.

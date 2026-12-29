@@ -73,6 +73,22 @@ async def main():
         r = await c.post("/diet-plans/generate", **P)
         check("generate: made, and the draft's ingredients are not shown", r.status_code == 200 and not r.json()["ingredient_checklist"], r.text[:200])
         check("draft: patient sees 'pending'", (await week()).json()["approval_status"] == "pending")
+
+        combo = ("SELECT w.id, w.dishes FROM weekly_combos w JOIN recommendations r ON r.id = w.recommendation_id "
+                 "WHERE r.patient_id = :p AND r.is_active AND w.slot_date = :d AND w.meal_type = :m ORDER BY w.id DESC LIMIT 1")
+        for meal in ("Breakfast", "Lunch", "Dinner"):
+            cid, old = (await sql(combo, p=pid, d=local_today(), m=meal))[0]
+            r = await c.post(f"/doctor/patients/{pid}/weekly-plan/combos/{cid}/swap", json={}, **D)
+            new = (await sql(combo, p=pid, d=local_today(), m=meal))[0][1]
+            mains = lambda ds: {d["food_id"] for d in ds if d["slot_type"] != "accompaniment"}  # noqa: E731
+            check(f"swap {meal}: every dish but the side is new", r.status_code == 200 and not mains(old) & mains(new), r.text[:200])
+        side = next(d["food_id"] for d in new if d["slot_type"] == "accompaniment")
+        await sql("INSERT INTO patient_dish_preferences (patient_id, food_item_id, preference_type, added_by_doctor_id) "
+                  "VALUES (:p, :f, 'block', :d)", p=pid, f=side, d=did)
+        await c.post(f"/doctor/patients/{pid}/weekly-plan/combos/{cid}/swap", json={}, **D)
+        kept = (await sql(combo, p=pid, d=local_today(), m=meal))[0][1]
+        check("swap: a side dish the doctor left out is never put back", kept == new or side not in {d["food_id"] for d in kept})
+        await sql("DELETE FROM patient_dish_preferences WHERE patient_id = :p", p=pid)
         check("draft: /my-plan hidden", (await c.get("/diet-plans/my-plan", **P)).status_code == 404)
 
         # A dairy allergy added after the plan was made, without a new plan, so the draft is unsafe
