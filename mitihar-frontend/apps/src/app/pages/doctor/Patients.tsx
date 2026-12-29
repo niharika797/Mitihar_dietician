@@ -8,7 +8,7 @@ import { PageHead } from '../../components/layout/PageHead';
 import { AccessLeft, DietMark, Done, Empty, Flag, Loading, Pager, Problem, SearchInput, Segmented } from '../../components/ui/bits';
 import { Button } from '../../components/ui/Button';
 import { ConfirmDialog } from '../../components/ui/ConfirmDialog';
-import { ageFrom, agoLabel, cap, daysLeft, daysSince, firstName, listWords, plural } from '../../lib/labels';
+import { accessDays, ageFrom, agoLabel, cap, daysSince, firstName, listWords, plural } from '../../lib/labels';
 
 const PAGE_SIZE = 10;
 
@@ -140,7 +140,7 @@ function PatientRow({ patient: p, onApprove, approving }: { patient: PatientSumm
   const to = `/doctor/patients/${p.id}`;
   const age = ageFrom(p.date_of_birth);
   const allergies = reported(p.food_allergies);
-  const left = p.token_1_active ? daysLeft(p.token_1_expiry) : p.token_1_expiry ? 0 : null;
+  const left = accessDays(p);
   const quiet = !p.last_food_log || daysSince(p.last_food_log) >= 7;
   return (
     <tr>

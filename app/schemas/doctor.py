@@ -309,11 +309,11 @@ class RecordVisitRequest(BaseModel):
 # Why a patient could not show Token 2. Ordered most- to least-common.
 # Mirrored by ck_pva_reason_code in migration f5a6b7c8d9e0 — change both.
 FLAG_VISIT_REASONS: dict[str, str] = {
-    "phone_not_present": "Phone not with patient",
-    "battery_dead": "Phone battery dead",
-    "app_issue": "App issue — couldn't show Token 2",
-    "signed_out": "Patient signed out / login trouble",
-    "other": "Other",
+    "phone_not_present": "Patient has no phone here",
+    "battery_dead": "Phone battery is empty",
+    "app_issue": "The app would not show the code",
+    "signed_out": "Patient is signed out",
+    "other": "Another reason",
 }
 
 FlagVisitReason = Literal["phone_not_present", "battery_dead", "app_issue", "signed_out", "other"]

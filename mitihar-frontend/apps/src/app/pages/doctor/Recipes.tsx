@@ -1,560 +1,265 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import {
-  Plus, Search, ChefHat, Flame, Beef, Wheat,
-  Loader2, X, AlertCircle, UserPlus, Calendar, Check,
-} from 'lucide-react';
-import { AssignRecipeResult, doctorApi, FoodItemSummary, PatientSummary } from '../../../lib/doctorApi';
+import { TriangleAlert } from 'lucide-react';
+import { ALLERGENS, AssignRecipeResult, doctorApi, FoodItemSummary } from '../../../lib/doctorApi';
 import { apiError } from '../../../lib/apiError';
 import { qk } from '../../../lib/queryKeys';
-import { Button } from '../../components/ui/Button';
-import { Card } from '../../components/ui/Card';
+import { PageHead } from '../../components/layout/PageHead';
 import { RecipeForm } from '../../components/recipes/RecipeForm';
-import { EASE_OUT } from '../../lib/motion-tokens';
+import { DietMark, Empty, Field, Loading, Pager, Pick, Problem, SearchInput, Segmented } from '../../components/ui/bits';
+import { Button } from '../../components/ui/Button';
+import { Modal } from '../../components/ui/Modal';
+import { cap, CONDITIONS, conflictLabel, kcal, listWords, plural, slotLabel, todayIso } from '../../lib/labels';
 
-const AVOID_TAGS = [
-  "avoid_diabetes","avoid_hypertension","avoid_highchol","avoid_pcos",
-  "avoid_hypothyroid","avoid_hyperthyroid","avoid_heart","avoid_kidney",
-  "avoid_fattyliver","avoid_ibs","avoid_gluten","avoid_gout",
-];
-const PREFER_TAGS = [
-  "diabetes_friendly","heart_friendly","cholesterol_friendly","pcos_friendly",
-  "thyroid_support","liver_friendly","gut_friendly","gluten_free",
-  "calcium_rich","iron_rich",
-];
-const formatTag = (tag: string) =>
-  tag.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+// The server's tag names, in plain words
+const AVOID = Object.fromEntries(Object.entries(CONDITIONS).map(([k, v]) => [`avoid_${k}`, v]));
+const PREFER: Record<string, string> = {
+  diabetes_friendly: 'Diabetes', heart_friendly: 'Heart', cholesterol_friendly: 'Cholesterol', pcos_friendly: 'PCOS',
+  thyroid_support: 'Thyroid', liver_friendly: 'Liver', gut_friendly: 'Gut', gluten_free: 'Gluten-free diet',
+  calcium_rich: 'Calcium', iron_rich: 'Iron',
+};
+const tagWords = (tags: string[], names: Record<string, string>) => listWords(tags.map(t => names[t] ?? t.replace(/_/g, ' ')));
 
-// ── Assign Recipe Modal ──────────────────────────────────────────────────────────
-function todayStr() {
-  return new Date().toLocaleDateString('en-CA');   // local date as YYYY-MM-DD, not UTC
+const PAGE_SIZE = 20;
+const DIETS = [['all', 'All'], ['Vegetarian', 'Vegetarian'], ['Eggetarian', 'Eggetarian'], ['Non-Vegetarian', 'Non-vegetarian']] as const;
+const MEALS = [['all', 'Any meal'], ['Breakfast', 'Breakfast'], ['Lunch', 'Lunch'], ['Dinner', 'Dinner']] as const;
+const STATUS = [['all', 'All dishes'], ['yes', 'Checked'], ['no', 'Not checked yet']] as const;
+const WITHOUT = [['', 'Nothing'], ...ALLERGENS.map(a => [a, cap(a)] as const)] as const;
+
+export function Recipes() {
+  const [search, setSearch] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [filters, setFilters] = useState({ diet: 'all', meal: 'all', status: 'all', without: '' });
+  const [page, setPage] = useState(1);
+  const [open, setOpen] = useState<{ kind: 'assign' | 'tags'; recipe: FoodItemSummary } | 'new' | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => { setDebounced(search.trim()); setPage(1); }, 350);
+    return () => clearTimeout(t);
+  }, [search]);
+  const set = (part: Partial<typeof filters>) => { setFilters(f => ({ ...f, ...part })); setPage(1); };
+
+  const params = {
+    ...(debounced ? { search: debounced } : {}),
+    ...(filters.diet !== 'all' ? { diet_type: filters.diet } : {}),
+    ...(filters.meal !== 'all' ? { meal_time: filters.meal } : {}),
+    ...(filters.status !== 'all' ? { is_verified: filters.status === 'yes' } : {}),
+    ...(filters.without ? { without: filters.without } : {}),
+    page,
+  };
+  const { data: recipes = [], isLoading, isError, isFetching, refetch } = useQuery({
+    queryKey: qk.recipes(params),
+    queryFn: () => doctorApi.browseRecipes(params),
+    placeholderData: prev => prev,
+  });
+
+  return (
+    <>
+      <PageHead title="Recipes" sub="Find a dish, check what it contains, and put it in a patient's plan." tour="tour-recipes"
+        action={<Button variant="lime" onClick={() => setOpen('new')}>Add recipe</Button>} />
+      <div className="work"><div className="wide">
+        <div className="bar">
+          <SearchInput label="Find a recipe" value={search} onChange={setSearch} busy={isFetching && !isLoading} />
+          <Segmented label="Diet" options={DIETS} value={filters.diet as typeof DIETS[number][0]} onChange={diet => set({ diet })} />
+        </div>
+        <div className="bar">
+          <Pick label="Meal" options={MEALS} value={filters.meal as typeof MEALS[number][0]} onChange={meal => set({ meal })} />
+          <Pick label="Show" options={STATUS} value={filters.status as typeof STATUS[number][0]} onChange={status => set({ status })} />
+          <Pick label="Leave out dishes with" options={WITHOUT} value={filters.without as typeof WITHOUT[number][0]} onChange={without => set({ without })} />
+        </div>
+
+        {isLoading ? <Loading what="Loading recipes" />
+          : isError ? <Problem onRetry={refetch}>Could not load recipes</Problem>
+          : recipes.length === 0 && page === 1 ? <Empty title="No recipe matches">Change the search or the filters, or add your own recipe.</Empty>
+          : (
+            <table className="tbl fold dense">
+              <caption className="sr">Recipes, values for one serving</caption>
+              <thead><tr>
+                <th scope="col">Recipe</th><th scope="col" className="num">Calories</th><th scope="col" className="num">Protein</th>
+                <th scope="col" className="num">Carbs</th><th scope="col">Diet</th><th scope="col">Contains</th>
+                <th scope="col"><span className="sr">Actions</span></th>
+              </tr></thead>
+              <tbody>
+                {recipes.map(r => (
+                  <tr key={r.id}>
+                    <th scope="row">
+                      <span className="name wrap">{r.recipe_name}</span>
+                      <div className="muted">{slotLabel(r.slot_type)}{r.meal_time_tags.length > 0 && ` for ${listWords(r.meal_time_tags).toLowerCase()}`}</div>
+                      {r.avoid_tags.length > 0 && <div className="muted">Avoid with: {tagWords(r.avoid_tags, AVOID)}</div>}
+                      {r.prefer_tags.length > 0 && <div className="muted">Good for: {tagWords(r.prefer_tags, PREFER)}</div>}
+                    </th>
+                    <td data-l="Calories" className="num">{kcal(r.cal_per_serving)}</td>
+                    <td data-l="Protein" className="num">{Math.round(r.protein_per_serving)} g</td>
+                    <td data-l="Carbs" className="num">{Math.round(r.carbs_per_serving)} g</td>
+                    <td data-l="Diet"><DietMark diet={r.diet_type} /></td>
+                    <td data-l="Contains">{r.contains?.length ? cap(r.contains.join(', ')) : <span className="muted">{r.contains ? 'None of the common ones' : 'Nothing listed'}</span>}</td>
+                    <td className="num full">
+                      <div className="acts">
+                        {/* The server lets a doctor change tags only on their own dish, until an admin approves it */}
+                        {!r.is_verified && r.source.startsWith('doctor') && (
+                          <Button size="sm" variant="ghost" aria-label={`Health tags of ${r.recipe_name}`} onClick={() => setOpen({ kind: 'tags', recipe: r })}>Health tags</Button>
+                        )}
+                        {r.is_verified
+                          ? <Button size="sm" aria-label={`Add ${r.recipe_name} to a plan`} onClick={() => setOpen({ kind: 'assign', recipe: r })}>Add to a plan</Button>
+                          : <span className="muted">Not checked yet</span>}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        {!isLoading && !isError && <Pager page={page} pageSize={PAGE_SIZE} count={recipes.length} onPage={setPage} />}
+        <p className="note">"Nothing listed" means nobody has recorded an allergen for the dish. Check the ingredients before giving it to a patient with an allergy.</p>
+      </div></div>
+
+      {open === 'new' && (
+        <Modal title="New recipe" onClose={() => setOpen(null)}>
+          <RecipeForm onSaved={() => setOpen(null)} onCancel={() => setOpen(null)} />
+        </Modal>
+      )}
+      {open && open !== 'new' && open.kind === 'assign' && <AssignDialog recipe={open.recipe} onClose={() => setOpen(null)} />}
+      {open && open !== 'new' && open.kind === 'tags' && <TagsDialog recipe={open.recipe} onClose={() => setOpen(null)} />}
+    </>
+  );
 }
 
-interface AssignModalProps {
-  recipe: FoodItemSummary;
-  onClose: () => void;
-}
-
-function AssignModal({ recipe, onClose }: AssignModalProps) {
+function AssignDialog({ recipe, onClose }: { recipe: FoodItemSummary; onClose: () => void }) {
   const queryClient = useQueryClient();
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [mealType, setMealType]       = useState('Breakfast');
-  const [mealDate, setMealDate]       = useState(() => todayStr());
-  const [note, setNote]               = useState('');
-  const [unsafe, setUnsafe]           = useState<AssignRecipeResult['unsafe']>([]);
-  const [reason, setReason]           = useState('');
+  const [selected, setSelected] = useState<number[]>([]);
+  const [mealType, setMealType] = useState('Breakfast');
+  const [mealDate, setMealDate] = useState(todayIso);
+  const [note, setNote] = useState('');
+  const [unsafe, setUnsafe] = useState<AssignRecipeResult['unsafe']>([]);
+  const [reason, setReason] = useState('');
 
-  const { data: patients = [], isLoading: patientsLoading } = useQuery({
+  const { data: patients = [], isLoading, isError, refetch } = useQuery({
     queryKey: ['doctor', 'all-patients'],
-    queryFn:  doctorApi.listAllPatients,
+    queryFn: doctorApi.listAllPatients,
     staleTime: 2 * 60 * 1000,
   });
 
-  const assignMutation = useMutation({
+  const assign = useMutation({
     mutationFn: () =>
       doctorApi.assignRecipe(recipe.id, {
-        patient_ids: unsafe.length ? unsafe.map(u => u.patient_id) : selectedIds,
-        meal_type:   mealType,
-        meal_date:   mealDate,
-        note:        note || undefined,
+        patient_ids: unsafe.length ? unsafe.map(u => u.patient_id) : selected,
+        meal_type: mealType,
+        meal_date: mealDate,
+        note: note || undefined,
         override_reason: unsafe.length ? reason.trim() : undefined,
       }),
     onSuccess: data => {
       queryClient.invalidateQueries({ queryKey: ['doctor', 'patient'] });
-      if (data.updated_count) toast.success(`Added to the plan of ${data.updated_count} patient${data.updated_count > 1 ? 's' : ''}`);
+      if (data.updated_count) toast.success(`Added to the plan of ${plural(data.updated_count, 'patient')}`);
       if (data.failed_patient_ids.length) {
-        toast.error(`${data.failed_patient_ids.length} not updated: no ${mealType.toLowerCase()} planned on that day`);
+        toast.error(`Not added for ${plural(data.failed_patient_ids.length, 'patient')}: no ${mealType.toLowerCase()} planned on that day`);
       }
       if (data.unsafe.length) setUnsafe(data.unsafe);
       else onClose();
     },
-    onError: err => toast.error(apiError(err, 'Failed to assign recipe')),
+    onError: err => toast.error(apiError(err, 'The recipe was not added. Please try again.')),
   });
 
-  const toggle = (id: number) =>
-    setSelectedIds(prev =>
-      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id],
+  if (unsafe.length > 0) {
+    return (
+      <Modal alert title={`Not safe for ${unsafe.length === 1 ? unsafe[0].name : plural(unsafe.length, 'patient')}`}
+        description={`${recipe.recipe_name} was not added for them.`} onClose={onClose}
+        footer={<>
+          <Button variant="outline" onClick={onClose}>Leave them out</Button>
+          <Button variant="destructive" busy={assign.isPending} disabled={reason.trim().length < 3} onClick={() => assign.mutate()}>Add anyway</Button>
+        </>}>
+        {unsafe.map(u => (
+          <div className="warn" key={u.patient_id}><TriangleAlert aria-hidden /><div><b>{u.name}</b>{u.conflicts.map(conflictLabel).join('. ')}</div></div>
+        ))}
+        <Field id="assign-reason" label="Your reason to add it anyway" hint="It is kept with the plan.">
+          <input id="assign-reason" className="inp" value={reason} maxLength={300} onChange={e => setReason(e.target.value)} />
+        </Field>
+      </Modal>
     );
-
-  const prefersReducedMotion = useReducedMotion();
+  }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <motion.div className="absolute inset-0 bg-black/40" onClick={onClose} onKeyDown={(e) => e.key === "Escape" && onClose()} role="button" aria-label="Close dialog" tabIndex={0}
-        initial={prefersReducedMotion ? undefined : { opacity: 0 }}
-        animate={prefersReducedMotion ? undefined : { opacity: 1 }}
-        exit={prefersReducedMotion ? undefined : { opacity: 0 }}
-        transition={{ duration: 0.2 }} />
-      <motion.div className="relative bg-card rounded-xl shadow-[var(--shadow-modal)] w-full max-w-md flex flex-col max-h-[90vh]"
-        initial={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.96 }}
-        animate={prefersReducedMotion ? undefined : { opacity: 1, scale: 1 }}
-        exit={prefersReducedMotion ? undefined : { opacity: 0, scale: 0.96 }}
-        transition={{ duration: 0.2, ease: EASE_OUT }}>
-        {/* Header */}
-        <div className="flex items-start justify-between p-5 border-b border-border">
-          <div>
-            <p className="text-base font-semibold text-foreground">Assign Recipe</p>
-            <p className="text-sm text-muted-foreground mt-0.5 line-clamp-1">{recipe.recipe_name}</p>
-          </div>
-          <button onClick={onClose} className="w-7 h-7 rounded flex items-center justify-center text-muted-foreground hover:bg-accent hover:text-accent-foreground transition-colors">
-            <X size={16} />
-          </button>
+    <Modal title={`Add ${recipe.recipe_name} to a plan`} onClose={onClose}
+      footer={<>
+        <span className="muted" style={{ marginRight: 'auto' }}>{selected.length ? `${plural(selected.length, 'patient')} chosen` : 'Choose a patient'}</span>
+        <Button variant="outline" onClick={onClose}>Cancel</Button>
+        <Button variant="primary" busy={assign.isPending} disabled={!mealDate || selected.length === 0} onClick={() => assign.mutate()}>Add to plan</Button>
+      </>}>
+      <div className="form">
+        <div className="two">
+          <Field id="assign-meal-type" label="Meal">
+            <select id="assign-meal-type" className="inp" value={mealType} onChange={e => setMealType(e.target.value)}>
+              {['Breakfast', 'Lunch', 'Dinner'].map(t => <option key={t}>{t}</option>)}
+            </select>
+          </Field>
+          <Field id="assign-date" label="Day">
+            <input id="assign-date" className="inp" type="date" value={mealDate} onChange={e => setMealDate(e.target.value)} />
+          </Field>
         </div>
-
-        {/* Body */}
-        {unsafe.length > 0 ? (
-          <div className="overflow-y-auto p-5 flex-1" role="alert">
-            <p className="text-sm font-medium text-destructive mb-2">Not added for these patients: it is not safe for them.</p>
-            <ul className="mb-4 space-y-1.5">
-              {unsafe.map(u => (
-                <li key={u.patient_id} className="text-sm text-foreground">
-                  {u.name}<span className="block text-xs text-destructive">{u.conflicts.join(' · ')}</span>
-                </li>
-              ))}
-            </ul>
-            <label htmlFor="assign-reason" className="block text-xs font-medium text-secondary-foreground mb-1.5">
-              Reason to add it anyway (kept with the plan)
-            </label>
-            <input id="assign-reason" value={reason} maxLength={300} onChange={e => setReason(e.target.value)}
-              className="w-full h-9 px-3 rounded-md border border-border bg-input-background text-sm focus:outline-none focus:ring-2 focus:ring-ring" />
-          </div>
-        ) : (
-        <div className="overflow-y-auto p-5 flex-1">
-          {/* Patients */}
-          <p className="text-xs font-medium text-secondary-foreground mb-2">
-            Select Patients <span className="text-destructive">*</span>
-          </p>
-          {patientsLoading ? (
-            <div className="flex justify-center py-6">
-              <Loader2 size={20} className="animate-spin text-primary" />
-            </div>
-          ) : patients.length === 0 ? (
-            <p className="text-sm text-muted-foreground text-center py-4">No patients found</p>
-          ) : (
-            <div className="border border-border rounded-lg overflow-hidden mb-4 max-h-40 overflow-y-auto">
-              {patients.map((p: PatientSummary) => (
-                <label
-                  key={p.id}
-                  className="flex items-center gap-3 px-3 py-2.5 hover:bg-input-background cursor-pointer border-b border-border last:border-0"
-                >
-                  <div className={`w-4 h-4 rounded border-2 flex items-center justify-center flex-shrink-0 transition-colors ${
-                    selectedIds.includes(p.id)
-                      ? 'bg-primary border-primary'
-                      : 'border-border'
-                  }`}>
-                    {selectedIds.includes(p.id) && <Check size={10} className="text-primary-foreground" />}
-                  </div>
-                  <input type="checkbox" className="hidden" checked={selectedIds.includes(p.id)} onChange={() => toggle(p.id)} />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm text-foreground truncate">{p.name}</p>
-                    <p className="text-xs text-muted-foreground truncate">{p.email}</p>
-                  </div>
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${
-                    p.subscription_status === 'active'
-                      ? 'bg-brand-100 text-brand-700'
-                      : 'bg-muted text-muted-foreground'
-                  }`}>{p.subscription_status}</span>
-                </label>
-              ))}
-            </div>
-          )}
-
-          {/* Meal type */}
-          <div className="grid grid-cols-2 gap-3 mb-3">
-            <div>
-              <label htmlFor="assign-meal-type" className="block text-xs font-medium text-secondary-foreground mb-1.5">Meal Type</label>
-              <select
-                id="assign-meal-type"
-                value={mealType}
-                onChange={e => setMealType(e.target.value)}
-                className="w-full h-9 px-2 rounded-md border border-border bg-input-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              >
-                {['Breakfast', 'Lunch', 'Dinner'].map(t => (
-                  <option key={t}>{t}</option>
+        <Field id="assign-note" label="Note for the patient (optional)">
+          <input id="assign-note" className="inp" value={note} onChange={e => setNote(e.target.value)} placeholder="For example: take with warm water" />
+        </Field>
+        <fieldset>
+          <legend className="strong">Patients</legend>
+          {isLoading ? <Loading what="Loading patients" />
+            : isError ? <Problem onRetry={refetch}>Could not load patients</Problem>
+            : patients.length === 0 ? <p className="muted">You have no patients yet.</p>
+            : (
+              <div className="pick-list">
+                {patients.map(p => (
+                  <label key={p.id}>
+                    <input type="checkbox" checked={selected.includes(p.id)}
+                      onChange={() => setSelected(prev => (prev.includes(p.id) ? prev.filter(x => x !== p.id) : [...prev, p.id]))} />
+                    <span>{p.name}</span>
+                    <span className="muted">{p.food_allergies.length ? `Allergic to ${listWords(p.food_allergies)}` : ''}</span>
+                  </label>
                 ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="assign-date" className="block text-xs font-medium text-secondary-foreground mb-1.5">
-                <span className="flex items-center gap-1"><Calendar size={14} /> Date</span>
-              </label>
-              <input
-                id="assign-date"
-                type="date"
-                value={mealDate}
-                onChange={e => setMealDate(e.target.value)}
-                className="w-full h-9 px-2 rounded-md border border-border bg-input-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            </div>
-          </div>
-
-          {/* Optional note */}
-          <div>
-            <label htmlFor="assign-note" className="block text-xs font-medium text-secondary-foreground mb-1.5">Note for Patient (optional)</label>
-            <input
-              id="assign-note"
-              type="text"
-              value={note}
-              onChange={e => setNote(e.target.value)}
-              placeholder="e.g. Take with warm water"
-              className="w-full h-9 px-3 rounded-md border border-border bg-input-background text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-            />
-          </div>
-        </div>
-        )}
-
-        {/* Footer */}
-        <div className="flex items-center justify-between gap-3 p-5 border-t border-border">
-          <p className="text-xs text-muted-foreground">
-            {unsafe.length > 0 ? '' : selectedIds.length > 0 ? `${selectedIds.length} patient${selectedIds.length > 1 ? 's' : ''} selected` : 'No patients selected'}
-          </p>
-          <div className="flex gap-2">
-            <Button variant="outline" size="md" onClick={onClose}>
-              {unsafe.length ? 'Leave them out' : 'Cancel'}
-            </Button>
-            <Button
-              variant={unsafe.length ? 'destructive' : 'primary'}
-              size="md"
-              onClick={() => assignMutation.mutate()}
-              disabled={assignMutation.isPending || !mealDate || (unsafe.length ? reason.trim().length < 3 : selectedIds.length === 0)}
-            >
-              {assignMutation.isPending
-                ? <Loader2 size={14} className="animate-spin" />
-                : <UserPlus size={14} />}
-              {unsafe.length ? 'Add anyway' : 'Assign'}
-            </Button>
-          </div>
-        </div>
-      </motion.div>
-    </div>
-  );
-}
-
-// ── TagEditPanel ───────────────────────────────────────────────────────────────
-interface TagEditPanelProps {
-  recipe: FoodItemSummary;
-  onSave: (updated: FoodItemSummary) => void;
-  onClose: () => void;
-}
-
-function TagEditPanel({ recipe, onSave, onClose }: TagEditPanelProps) {
-  const queryClient = useQueryClient();
-  const [draftAvoid, setDraftAvoid] = useState<Set<string>>(new Set(recipe.avoid_tags));
-  const [draftPrefer, setDraftPrefer] = useState<Set<string>>(new Set(recipe.prefer_tags));
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-
-  const toggleAvoid = (tag: string) =>
-    setDraftAvoid(prev => {
-      const next = new Set(prev);
-      next.has(tag) ? next.delete(tag) : next.add(tag);
-      return next;
-    });
-
-  const togglePrefer = (tag: string) =>
-    setDraftPrefer(prev => {
-      const next = new Set(prev);
-      next.has(tag) ? next.delete(tag) : next.add(tag);
-      return next;
-    });
-
-  const handleSave = async () => {
-    setSaving(true);
-    setError('');
-    try {
-      const updated = await doctorApi.patchRecipeTags(recipe.id, {
-        avoid_tags: [...draftAvoid],
-        prefer_tags: [...draftPrefer],
-      });
-      onSave({ ...recipe, avoid_tags: updated.avoid_tags, prefer_tags: updated.prefer_tags });
-      queryClient.invalidateQueries({ queryKey: ['doctor', 'recipes'] });
-    } catch (err: any) {
-      setError(
-        err?.response?.status === 422
-          ? (err?.response?.data?.detail ?? 'Invalid tags.')
-          : 'Failed to save tags.',
-      );
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="mt-3 p-3 bg-input-background border border-border rounded-lg">
-      <div className="grid grid-cols-2 gap-4">
-        <div>
-          <p className="text-xs font-medium text-destructive mb-2">Avoid Tags</p>
-          <div className="flex flex-wrap gap-1">
-            {AVOID_TAGS.map(tag => (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => toggleAvoid(tag)}
-                className={`text-[10px] px-2 py-0.5 rounded-full border transition-colors ${
-                  draftAvoid.has(tag)
-                    ? 'bg-red-50 border-destructive/40 text-destructive'
-                    : 'bg-card border-border text-muted-foreground hover:border-destructive/40'
-                }`}
-              >
-                {formatTag(tag)}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div>
-          <p className="text-xs font-medium text-brand-700 mb-2">Prefer Tags</p>
-          <div className="flex flex-wrap gap-1">
-            {PREFER_TAGS.map(tag => (
-              <button
-                key={tag}
-                type="button"
-                onClick={() => togglePrefer(tag)}
-                className={`text-[10px] px-2 py-0.5 rounded-full border transition-colors ${
-                  draftPrefer.has(tag)
-                    ? 'bg-brand-100 border-brand-400/50 text-brand-700'
-                    : 'bg-card border-border text-muted-foreground hover:border-brand-400/50'
-                }`}
-              >
-                {formatTag(tag)}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-      {error && <p className="text-xs text-destructive mt-2">{error}</p>}
-      <div className="flex gap-2 mt-3 justify-end">
-        <Button type="button" variant="outline" size="sm" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button type="button" variant="primary" size="sm" onClick={handleSave} disabled={saving}>
-          {saving && <Loader2 size={14} className="animate-spin" />}
-          Save
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-const MEAL_TIMES = ['All', 'Breakfast', 'Lunch', 'Dinner'];
-const VERIFIED_OPTIONS = ['All', 'Verified', 'Unverified'] as const;
-type VerifiedFilter = typeof VERIFIED_OPTIONS[number];
-
-
-// ── RecipeCard ─────────────────────────────────────────────────────────────────
-interface RecipeCardProps {
-  recipe: FoodItemSummary;
-  onAssign: (recipe: FoodItemSummary) => void;
-}
-
-function RecipeCard({ recipe, onAssign }: RecipeCardProps) {
-  const [localRecipe, setLocalRecipe] = useState<FoodItemSummary>(recipe);
-  const [showTagEdit, setShowTagEdit] = useState(false);
-
-  return (
-    <Card variant="interactive" className="p-4 flex flex-col">
-      <div className="flex items-start justify-between mb-2">
-        <div className="flex-1 min-w-0">
-          <span className="text-xs text-muted-foreground">{localRecipe.slot_type} · {localRecipe.diet_type}</span>
-          <p className="text-sm font-medium text-foreground mt-0.5">{localRecipe.recipe_name}</p>
-        </div>
-        {localRecipe.is_verified ? (
-          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-brand-100 text-brand-700 border border-brand-400/30 flex-shrink-0 ml-2">
-            Verified
-          </span>
-        ) : (
-          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-muted text-muted-foreground border border-border flex-shrink-0 ml-2">
-            Unverified
-          </span>
-        )}
-      </div>
-      {localRecipe.meal_time_tags.length > 0 && (
-        <div className="flex gap-1 mb-2 flex-wrap">
-          {localRecipe.meal_time_tags.map(t => (
-            <span key={t} className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">{t}</span>
-          ))}
-        </div>
-      )}
-      {localRecipe.avoid_tags.length > 0 && (
-        <div className="flex gap-1 mb-1 flex-wrap">
-          {localRecipe.avoid_tags.map(t => (
-            <span key={t} className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-50 text-destructive">{formatTag(t)}</span>
-          ))}
-        </div>
-      )}
-      {localRecipe.prefer_tags.length > 0 && (
-        <div className="flex gap-1 mb-1 flex-wrap">
-          {localRecipe.prefer_tags.map(t => (
-            <span key={t} className="text-[10px] px-1.5 py-0.5 rounded-full bg-brand-100 text-brand-700">{formatTag(t)}</span>
-          ))}
-        </div>
-      )}
-      <div className="flex items-center gap-3 mt-3 flex-wrap">
-        <span className="flex items-center gap-1 text-xs text-destructive">
-          <Flame size={14} /><span className="tabular-nums font-medium">{Math.round(localRecipe.cal_per_serving)}</span> kcal
-        </span>
-        <span className="flex items-center gap-1 text-xs text-blue-600">
-          <Beef size={14} /><span className="tabular-nums font-medium">{localRecipe.protein_per_serving.toFixed(1)}g</span> P
-        </span>
-        <span className="flex items-center gap-1 text-xs text-amber-500">
-          <Wheat size={14} /><span className="tabular-nums font-medium">{localRecipe.carbs_per_serving.toFixed(1)}g</span> C
-        </span>
-      </div>
-      <div className="flex items-center justify-between mt-3">
-        <p className="text-xs text-muted-foreground">Source: {localRecipe.source}</p>
-        <div className="flex gap-1.5">
-          <Button variant="outline" size="sm" onClick={() => setShowTagEdit(p => !p)}>
-            {showTagEdit ? 'Close' : 'Edit Tags'}
-          </Button>
-          {localRecipe.is_verified && (
-            <Button variant="outline" size="sm" onClick={() => onAssign(localRecipe)}>
-              <UserPlus size={14} /> Assign
-            </Button>
-          )}
-        </div>
-      </div>
-      {showTagEdit && (
-        <TagEditPanel
-          recipe={localRecipe}
-          onSave={(updated) => { setLocalRecipe(updated); setShowTagEdit(false); }}
-          onClose={() => setShowTagEdit(false)}
-        />
-      )}
-    </Card>
-  );
-}
-
-export function Recipes() {
-  const queryClient = useQueryClient();
-  const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [mealTimeFilter, setMealTimeFilter] = useState('All');
-  const [verifiedFilter, setVerifiedFilter] = useState<VerifiedFilter>('All');
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [assignRecipe, setAssignRecipe] = useState<FoodItemSummary | null>(null);
-
-  // Debounce search
-  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleSearch = (val: string) => {
-    setSearch(val);
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => setDebouncedSearch(val), 350);
-  };
-
-  // Query params object — drives cache key
-  const queryParams = {
-    ...(debouncedSearch.trim() ? { search: debouncedSearch.trim() } : {}),
-    ...(mealTimeFilter !== 'All' ? { meal_time: mealTimeFilter } : {}),
-    ...(verifiedFilter !== 'All' ? { is_verified: verifiedFilter === 'Verified' } : {}),
-  };
-
-  const { data: recipes = [], isLoading, isError, isFetching } = useQuery({
-    queryKey: qk.recipes(queryParams),
-    queryFn: () => doctorApi.browseRecipes(queryParams),
-    placeholderData: (prev) => prev,
-  });
-
-  return (
-    <div className="p-6">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 data-tour="tour-recipes" className="text-2xl font-semibold text-foreground tracking-tight">Recipes</h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            {isLoading ? 'Loading…' : `${recipes.length} recipes`}
-            {isFetching && !isLoading && (
-              <Loader2 size={14} className="inline-block animate-spin ml-2 text-primary" />
+              </div>
             )}
-          </p>
-        </div>
-        <Button variant="primary" size="md" onClick={() => setShowAddForm(!showAddForm)}>
-          <Plus size={16} />
-          Add Recipe
-        </Button>
+        </fieldset>
       </div>
+    </Modal>
+  );
+}
 
-      {/* ── Add recipe form ────────────────────────────────────────── */}
-      {showAddForm && (
-        <Card className="p-5 mb-6 max-w-2xl">
-          <h2 className="text-base font-medium text-foreground mb-4">New recipe</h2>
-          <RecipeForm onSaved={() => setShowAddForm(false)} onCancel={() => setShowAddForm(false)} />
-        </Card>
-      )}
-
-      {/* ── Filters ──────────────────────────────────────────────── */}
-      <div className="flex flex-col gap-2 mb-4">
-        <div className="flex items-center gap-3 flex-wrap">
-          <div className="relative">
-            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <input
-              type="text"
-              value={search}
-              onChange={e => handleSearch(e.target.value)}
-              placeholder="Search recipes…"
-              className="w-52 h-9 pl-9 pr-3 rounded-md border border-border bg-input-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
-            />
-          </div>
-          <div className="flex items-center gap-0 border border-border rounded-md overflow-hidden">
-            {MEAL_TIMES.map(mt => (
-              <button
-                key={mt}
-                onClick={() => setMealTimeFilter(mt)}
-                className={`h-9 px-3 text-xs font-medium transition-colors ${
-                  mealTimeFilter === mt ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'
-                }`}
-              >
-                {mt}
-              </button>
-            ))}
-          </div>
-          <div className="flex items-center gap-0 border border-border rounded-md overflow-hidden">
-            {VERIFIED_OPTIONS.map(v => (
-              <button
-                key={v}
-                onClick={() => setVerifiedFilter(v)}
-                className={`h-9 px-3 text-xs font-medium transition-colors ${
-                  verifiedFilter === v ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'
-                }`}
-              >
-                {v}
-              </button>
-            ))}
-          </div>
-        </div>
+function TagsDialog({ recipe, onClose }: { recipe: FoodItemSummary; onClose: () => void }) {
+  const queryClient = useQueryClient();
+  const [avoid, setAvoid] = useState(recipe.avoid_tags);
+  const [prefer, setPrefer] = useState(recipe.prefer_tags);
+  const save = useMutation({
+    mutationFn: () => doctorApi.patchRecipeTags(recipe.id, { avoid_tags: avoid, prefer_tags: prefer }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['doctor', 'recipes'] });
+      toast.success('Health tags saved');
+      onClose();
+    },
+    onError: err => toast.error(apiError(err, 'The tags were not saved. Please try again.')),
+  });
+  const group = (legend: string, names: Record<string, string>, value: string[], onChange: (v: string[]) => void) => (
+    <fieldset>
+      <legend className="strong">{legend}</legend>
+      <div className="checks">
+        {Object.entries(names).map(([tag, text]) => (
+          <label key={tag}>
+            <input type="checkbox" checked={value.includes(tag)}
+              onChange={e => onChange(e.target.checked ? [...value, tag] : value.filter(t => t !== tag))} />
+            {text}
+          </label>
+        ))}
       </div>
-
-      {/* ── Recipe grid ──────────────────────────────────────────── */}
-      {isLoading ? (
-        <div className="flex justify-center py-20">
-          <Loader2 size={20} className="animate-spin text-primary" />
-        </div>
-      ) : isError ? (
-        <Card className="py-16 text-center">
-          <AlertCircle size={20} className="text-destructive mx-auto mb-3" />
-          <p className="text-base font-medium text-foreground">Could not load recipes</p>
-        </Card>
-      ) : recipes.length === 0 ? (
-        <Card className="py-16 text-center">
-          <ChefHat size={20} className="text-muted-foreground mx-auto mb-3" />
-          <p className="text-base font-medium text-foreground">No recipes found</p>
-          <p className="text-sm text-muted-foreground mt-1">Try adjusting your search or add a new recipe</p>
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                    {recipes.map((recipe: FoodItemSummary) => (
-            <RecipeCard key={recipe.id} recipe={recipe} onAssign={setAssignRecipe} />
-          ))}
-        </div>
-      )}
-
-      {/* Assign Recipe Modal */}
-      <AnimatePresence>
-        {assignRecipe && (
-          <AssignModal
-            recipe={assignRecipe}
-            onClose={() => setAssignRecipe(null)}
-          />
-        )}
-      </AnimatePresence>
-    </div>
+    </fieldset>
+  );
+  return (
+    <Modal title={`Health tags of ${recipe.recipe_name}`} description="New plans use these to choose or skip the dish." onClose={onClose}
+      footer={<>
+        <Button variant="outline" onClick={onClose}>Cancel</Button>
+        <Button variant="primary" busy={save.isPending} onClick={() => save.mutate()}>Save tags</Button>
+      </>}>
+      <div className="form">
+        {group('Avoid with', AVOID, avoid, setAvoid)}
+        {group('Good for', PREFER, prefer, setPrefer)}
+      </div>
+    </Modal>
   );
 }

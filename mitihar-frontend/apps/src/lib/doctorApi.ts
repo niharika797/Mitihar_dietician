@@ -59,11 +59,11 @@ export interface PatientVisit {
  *  ck_pva_reason_code constraint — the server rejects anything else, so a
  *  drifted list here fails loudly with a 422 rather than storing junk. */
 export const FLAG_VISIT_REASONS = [
-  { code: 'phone_not_present', label: 'Phone not with patient' },
-  { code: 'battery_dead',      label: 'Phone battery dead' },
-  { code: 'app_issue',         label: "App issue — couldn't show Token 2" },
-  { code: 'signed_out',        label: 'Patient signed out / login trouble' },
-  { code: 'other',             label: 'Other (describe below)' },
+  { code: 'phone_not_present', label: 'Patient has no phone here' },
+  { code: 'battery_dead',      label: 'Phone battery is empty' },
+  { code: 'app_issue',         label: "The app would not show the code" },
+  { code: 'signed_out',        label: 'Patient is signed out' },
+  { code: 'other',             label: 'Another reason' },
 ] as const;
 
 export type FlagVisitReason = (typeof FLAG_VISIT_REASONS)[number]['code'];
@@ -267,6 +267,8 @@ export interface DishInCombo {
   recipe_name: string;
   slot_type: string;
   calories: number;
+  scaled_calories?: number;   // for the portion in this plan
+  safety_override?: { reason: string; conflicts: string[] };
 }
 
 export interface ComboEntry {

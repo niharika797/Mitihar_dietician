@@ -1,10 +1,15 @@
-import React, { useState } from 'react';
-import { useParams, useNavigate } from 'react-router';
-import { useQuery } from '@tanstack/react-query';
-import { ChevronLeft, AlertCircle, Loader2 } from 'lucide-react';
-import { doctorApi } from '../../../lib/doctorApi';
+import React from 'react';
+import { Link, useParams, useSearchParams } from 'react-router';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { doctorApi, PatientSummary } from '../../../lib/doctorApi';
+import { apiError } from '../../../lib/apiError';
 import { qk } from '../../../lib/queryKeys';
-import { StatusBadge } from '../../components/ui/StatusBadge';
+import { PageHead, Tabs } from '../../components/layout/PageHead';
+import { OVERRIDE_CANCELLED, useSafetyOverride } from '../../components/recipes/useSafetyOverride';
+import { Empty, Flag, Loading, Problem } from '../../components/ui/bits';
+import { Button } from '../../components/ui/Button';
+import { accessDays, ageFrom, agoLabel, dietLabel, firstName, listWords, plural } from '../../lib/labels';
 import { ProfileTab } from './patient-tabs/ProfileTab';
 import { PlanTab } from './patient-tabs/PlanTab';
 import { ActivityTab } from './patient-tabs/ActivityTab';
@@ -13,133 +18,100 @@ import { VisitsTab } from './patient-tabs/VisitsTab';
 import { MealConfigTab } from './patient-tabs/MealConfigTab';
 import { WeeklySummaryTab } from './patient-tabs/WeeklySummaryTab';
 
-type Tab = 'profile' | 'plan' | 'activity' | 'notes' | 'visits' | 'meal-config' | 'weekly-summary';
+const TABS = [
+  ['profile', 'Profile'], ['plan', 'Plan'], ['activity', 'Activity'], ['notes', 'Notes'], ['visits', 'Visits'],
+  ['meal-settings', 'Meal settings'], ['weekly-summary', 'Weekly summary'],
+] as const;
+type Tab = typeof TABS[number][0];
 
-function subStatusToStatus(s: string): 'active' | 'inactive' | 'expired' | 'pending' {
-  if (s === 'active') return 'active';
-  if (s === 'expired') return 'expired';
-  return 'inactive';
+function Facts({ patient: p }: { patient: PatientSummary }) {
+  const age = ageFrom(p.date_of_birth);
+  const days = accessDays(p);
+  const conditions = [...new Set([p.health_condition, ...p.medical_conditions].filter((c): c is string => !!c))];
+  return (
+    <>
+      {p.food_allergies.length > 0 && <Flag red>Allergic to {listWords(p.food_allergies)}</Flag>}
+      <span>{p.name}{age !== null && `, ${age}`}</span>
+      {p.diet_type && <span>{dietLabel(p.diet_type)}</span>}
+      {conditions.length > 0 && <span>{listWords(conditions)}</span>}
+      <span>{days === null ? 'Access not started' : days <= 0 ? 'Access has ended' : `${plural(days, 'day')} of access left`}</span>
+      <span>{p.last_food_log ? `Last food log ${agoLabel(p.last_food_log)}` : 'No food log yet'}</span>
+    </>
+  );
 }
 
 export function PatientDetail() {
-  const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
-  const [activeTab, setActiveTab] = useState<Tab>('profile');
+  const patientId = Number(useParams<{ id: string }>().id);
+  const [params, setParams] = useSearchParams();
+  const tab: Tab = TABS.find(([t]) => t === params.get('tab'))?.[0] ?? 'profile';
+  const setTab = (t: Tab) => setParams({ tab: t }, { replace: true });
+  const queryClient = useQueryClient();
+  const { runWithOverride, overrideDialog } = useSafetyOverride();
 
-  const patientId = Number(id);
-
-  const { data: patient, isLoading, isError } = useQuery({
+  const { data: patient, isLoading, error, refetch } = useQuery({
     queryKey: qk.patient(patientId),
     queryFn: () => doctorApi.getPatient(patientId),
     enabled: !isNaN(patientId),
   });
+  const plan = useQuery({
+    queryKey: qk.weeklyPlan(patientId),
+    queryFn: () => doctorApi.getWeeklyPlan(patientId),
+    enabled: tab === 'plan' && !!patient,
+    retry: (count, err: any) => err?.response?.status !== 404 && count < 2,   // 404 = no plan yet
+  });
 
-  if (isLoading) {
+  const approve = useMutation({
+    mutationFn: () => runWithOverride(reason => doctorApi.approveWeeklyPlan(patientId, reason)),
+    onSuccess: () => {
+      // Covers the plan too: its key starts with the patient's
+      queryClient.invalidateQueries({ queryKey: qk.patient(patientId) });
+      queryClient.invalidateQueries({ queryKey: qk.pendingApprovals() });
+      queryClient.invalidateQueries({ queryKey: ['doctor', 'patients'] });
+      toast.success('Week approved. The patient can see it now.');
+    },
+    onError: err => { if (err as unknown !== OVERRIDE_CANCELLED) toast.error(apiError(err, 'The week was not approved. Please try again.')); },
+  });
+
+  const back = { to: '/doctor/patients', label: 'Patients' };
+  if (!patient) {
+    const missing = isNaN(patientId) || (error as any)?.response?.status === 404 || (error as any)?.response?.status === 403;
     return (
-      <div className="p-6 flex items-center justify-center min-h-[400px]">
-        <Loader2 size={20} className="animate-spin text-primary" />
-      </div>
+      <>
+        <PageHead back={back} title={missing ? 'Patient not found' : 'Patient'} />
+        <div className="work"><div className="wide">
+          {isLoading ? <Loading what="Loading the patient" />
+            : missing ? <Empty title="This patient is not on your list">Go back to <Link className="name" to="/doctor/patients">your patients</Link> and choose someone.</Empty>
+            : <Problem onRetry={refetch}>Could not load this patient</Problem>}
+        </div></div>
+      </>
     );
   }
 
-  if (isError || !patient) {
-    return (
-      <div className="p-6 flex flex-col items-center justify-center min-h-[400px]">
-        <AlertCircle size={20} className="text-muted-foreground mb-3" />
-        <p className="text-base font-medium text-secondary-foreground">Patient not found</p>
-        <button
-          onClick={() => navigate('/doctor/patients')}
-          className="mt-4 text-sm text-primary hover:underline"
-        >
-          ← Back to Patients
-        </button>
-      </div>
-    );
+  const first = firstName(patient.name);
+  const hasMeals = !!plan.data && Object.keys(plan.data.plan).length > 0;
+  let title = patient.name, action: React.ReactNode;
+  if (tab === 'plan' && hasMeals) {
+    const draft = plan.data!.approval_status === 'draft';
+    title = draft ? `${first}'s week is waiting for your approval` : `${first}'s week is approved`;
+    if (draft) action = <Button variant="lime" busy={approve.isPending} onClick={() => approve.mutate()}>Approve this week</Button>;
+  } else if (tab !== 'plan' && patient.plan_status === 'draft') {
+    action = <Button variant="lime" onClick={() => setTab('plan')}>Review {first}'s plan</Button>;
   }
-
-  const tabs: { id: Tab; label: string }[] = [
-    { id: 'profile',        label: 'Profile'         },
-    { id: 'plan',           label: 'Plan'            },
-    { id: 'activity',       label: 'Activity'        },
-    { id: 'notes',          label: 'Notes'           },
-    { id: 'visits',         label: 'Visits'          },
-    { id: 'meal-config',    label: 'Meal Config'     },
-    { id: 'weekly-summary', label: 'Weekly Summary'  },
-  ];
 
   return (
-    <div>
-      {/* Patient header */}
-      <div className="bg-card border-b border-border px-6 py-4">
-        <button
-          onClick={() => navigate('/doctor/patients')}
-          className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-secondary-foreground mb-3 transition-colors"
-        >
-          <ChevronLeft size={16} />
-          Patients
-        </button>
-
-        <div className="flex items-start justify-between gap-4 flex-wrap">
-          <div>
-            <div className="flex items-center gap-3 mb-1">
-              <h1 className="text-2xl font-semibold text-foreground tracking-tight">{patient.name}</h1>
-              <StatusBadge status={subStatusToStatus(patient.subscription_status)} />
-            </div>
-            <div className="flex items-center flex-wrap gap-x-3 gap-y-1 text-sm text-muted-foreground">
-              <span>{patient.gender}</span>
-              {patient.bmi != null && (
-                <>
-                  <span className="text-border">·</span>
-                  <span>BMI {patient.bmi.toFixed(1)}</span>
-                </>
-              )}
-              {patient.tdee != null && (
-                <>
-                  <span className="text-border">·</span>
-                  <span>TDEE {Math.round(patient.tdee)} kcal</span>
-                </>
-              )}
-              <span className="text-border">·</span>
-              <span>{patient.meals_per_day} meals/day</span>
-            </div>
-            <p className="text-sm text-muted-foreground mt-0.5">{patient.email}</p>
-          </div>
-
-          <div className="text-right">
-            <p className="text-xs text-muted-foreground">
-              {patient.user_type === 'doctor_assigned' ? 'Doctor assigned' : 'Standalone'}
-            </p>
-          </div>
-        </div>
-
-        {/* Tabs */}
-        <div className="flex gap-0 mt-4 -mb-4 border-b-0">
-          {tabs.map(tab => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id)}
-              className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-                activeTab === tab.id
-                  ? 'border-primary text-primary'
-                  : 'border-transparent text-muted-foreground hover:text-secondary-foreground hover:border-border'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Tab content */}
-      <div className="p-6">
-        {activeTab === 'profile'     && <ProfileTab     patient={patient} />}
-        {activeTab === 'plan'        && <PlanTab        patientId={patientId} patientName={patient.name} patientDietType={patient.diet_type ?? 'Vegetarian'} />}
-        {activeTab === 'activity'    && <ActivityTab    patientId={patientId} patientName={patient.name} />}
-        {activeTab === 'notes'       && <NotesTab       patientId={patientId} patientName={patient.name} />}
-        {activeTab === 'visits'      && <VisitsTab      patientId={patientId} patientName={patient.name} />}
-        {activeTab === 'meal-config'    && <MealConfigTab      patientId={patientId} />}
-        {activeTab === 'weekly-summary' && <WeeklySummaryTab   patientId={patientId} />}
-      </div>
-    </div>
+    <>
+      <PageHead back={back} title={title} action={action} facts={<Facts patient={patient} />}
+        tabs={<Tabs label="Patient" options={TABS} value={tab} onChange={setTab} />} />
+      <div className="work"><div className="wide">
+        {tab === 'profile' && <ProfileTab patient={patient} />}
+        {tab === 'plan' && <PlanTab patient={patient} plan={plan.data} error={plan.error} isLoading={plan.isLoading} onRetry={plan.refetch} />}
+        {tab === 'activity' && <ActivityTab patientId={patientId} patientName={patient.name} />}
+        {tab === 'notes' && <NotesTab patientId={patientId} patientName={patient.name} />}
+        {tab === 'visits' && <VisitsTab patientId={patientId} patientName={patient.name} />}
+        {tab === 'meal-settings' && <MealConfigTab patientId={patientId} patientName={patient.name} />}
+        {tab === 'weekly-summary' && <WeeklySummaryTab patientId={patientId} />}
+      </div></div>
+      {overrideDialog}
+    </>
   );
 }

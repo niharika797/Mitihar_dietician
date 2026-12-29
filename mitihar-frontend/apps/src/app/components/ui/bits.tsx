@@ -1,6 +1,6 @@
 /** The small parts every page is built from. Their look is in src/styles/dashboard.css. */
 import React from 'react';
-import { Check, ChevronLeft, ChevronRight, Loader2, Search, TriangleAlert } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, Loader2, Search, TriangleAlert } from 'lucide-react';
 import { dietLabel, plural } from '../../lib/labels';
 import { Button } from './Button';
 
@@ -66,6 +66,26 @@ export function SearchInput({ label, value, onChange, busy, ...rest }: {
       <input type="search" className="inp" aria-label={label} placeholder={label} value={value}
         onChange={e => onChange(e.target.value)} {...rest} />
     </div>
+  );
+}
+
+/** A short list to choose from, with its label on the same line. */
+export function Pick<T extends string | number>({ label, options, value, onChange }: {
+  label: string;
+  options: readonly (readonly [T, string])[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <label className="pick">
+      {label}
+      <span>
+        <select className="inp" value={value} onChange={e => onChange(options.find(([v]) => String(v) === e.target.value)![0])}>
+          {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
+        </select>
+        <ChevronDown aria-hidden />
+      </span>
+    </label>
   );
 }
 

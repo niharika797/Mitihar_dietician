@@ -1,20 +1,19 @@
 import React from 'react';
 import { PasswordForm, ProfileInfo } from '../../components/account/AccountPanels';
 import { MfaSetupPanel } from '../../components/account/MfaSetupPanel';
-import { Card } from '../../components/ui/Card';
+import { PageHead } from '../../components/layout/PageHead';
 
 export function AdminSettings() {
   return (
-    <div className="p-6 max-w-3xl space-y-6">
-      <h1 className="text-2xl font-semibold text-foreground tracking-tight">Settings</h1>
-      <Card className="p-6">
-        <h2 className="text-base font-medium text-foreground mb-5">Profile</h2>
-        <ProfileInfo />
-      </Card>
-      <Card className="p-6">
-        <h2 className="text-base font-medium text-foreground mb-5">Security</h2>
-        <div className="max-w-md space-y-4"><PasswordForm /><MfaSetupPanel /></div>
-      </Card>
-    </div>
+    <>
+      <PageHead title="Settings" sub="Your details, your password and two-step sign-in." />
+      <div className="work"><div className="wide split">
+        <div>
+          <section><h2>Your details</h2><ProfileInfo /></section>
+          <section style={{ marginTop: 34 }}><MfaSetupPanel /></section>
+        </div>
+        <section><h2>Password</h2><PasswordForm /></section>
+      </div></div>
+    </>
   );
 }

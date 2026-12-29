@@ -1695,8 +1695,8 @@ async def record_patient_visit(
     if submitted != expected:
         raise HTTPException(
             status_code=400,
-            detail="Token 2 does not match. Ask the patient to show their Token 2 "
-                   "from the Mityahar app and enter it exactly.",
+            detail="This visit code does not match. Ask the patient to open the phone app "
+                   "and read out the code shown there.",
         )
 
     # ── Apply charging rules ───────────────────────────────────────────────

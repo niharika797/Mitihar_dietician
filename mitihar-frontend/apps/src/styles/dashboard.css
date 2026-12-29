@@ -96,7 +96,7 @@ textarea.inp{padding:10px 14px;resize:vertical;min-height:76px}
 .seg [aria-pressed=true],.seg label:has(:checked){background:var(--background);color:var(--foreground);font-weight:600}
 .seg label:has(:focus-visible){outline:3px solid var(--link);outline-offset:2px}
 .pick{display:flex;align-items:center;gap:10px}
-.pick span{position:relative}.pick select{width:auto;appearance:none;padding-right:38px}.pick span svg{position:absolute;right:12px;top:13px;rotate:-90deg;pointer-events:none;color:var(--muted-foreground)}
+.pick span{position:relative}.pick select{width:auto;appearance:none;padding-right:38px}.pick span svg{position:absolute;right:12px;top:13px;width:18px;height:18px;pointer-events:none;color:var(--muted-foreground)}
 .bar .end{margin-left:auto}
 
 .tbl{width:100%;border-collapse:collapse}
@@ -157,6 +157,7 @@ a.name:hover,button.name:hover{text-decoration:underline;text-underline-offset:3
 .opts .btn{min-height:38px;padding:0 12px}
 .opts .row>.flag,.opts .row>p{grid-column:1/-1;justify-self:start}
 .opts .row>p{font-size:14px}
+.edit{grid-column:1/-1;justify-self:start;min-height:30px;color:var(--link);font-weight:600;font-size:14px}.edit:hover{text-decoration:underline;text-underline-offset:3px}
 
 .pick-list label{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:0 12px;align-items:center;padding:10px 12px;margin:0 -12px;border-radius:12px;cursor:pointer}
 .pick-list label:has(:checked){background:var(--secondary)}
@@ -216,6 +217,35 @@ a.name:hover,button.name:hover{text-decoration:underline;text-underline-offset:3
 .field .inp{min-height:48px}
 .login-form .btn-lime{min-height:50px;font-size:16px;width:100%}
 
+/* facts, forms and lists inside a page */
+.split{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:40px 64px;padding-top:34px}
+.stack{display:grid;gap:36px;padding-top:34px}
+.stack>*,.split>*{min-width:0}
+.narrow{max-width:760px}
+.kv{margin-top:6px}
+.kv div{display:flex;justify-content:space-between;align-items:baseline;gap:20px;padding:12px 0;border-bottom:1px solid var(--border)}
+.kv div:last-child{border-bottom:0}
+.kv dt{color:var(--muted-foreground)}
+.kv dd{font-weight:600;text-align:right;overflow-wrap:anywhere}
+.form{display:grid;gap:16px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.inline{display:flex;flex-wrap:wrap;gap:12px;align-items:end}
+.lines .row{grid-template-columns:minmax(0,1fr) auto}
+.lines .row>.wide-row{grid-column:1/-1}
+.lines>li{border-bottom:1px solid var(--border)}
+.ing{display:grid;grid-template-columns:minmax(0,1fr) 92px 44px;gap:8px;margin-top:8px}
+.tight{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.checks{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:4px}
+.checks label{display:flex;align-items:center;gap:8px;min-height:36px;font-weight:400;margin:0}
+.checks input{width:20px;height:20px;accent-color:var(--primary)}
+.has-eye{padding-right:46px}
+.otp{display:flex;gap:8px}
+.otp>div{position:relative;display:grid;place-items:center;width:46px;height:54px;border-radius:12px;border:1.5px solid var(--input);font-size:22px;font-weight:650}
+.otp>[data-active=true]{outline:3px solid var(--link);outline-offset:1px}
+.code{font-weight:600;letter-spacing:.02em;white-space:nowrap}
+.said{white-space:pre-wrap;overflow-wrap:anywhere;max-width:75ch}
+
 @media(max-width:1240px){
   .nav{gap:16px}.nav li svg{display:none}.nav li>*{padding:0 11px}.who span:not(.av){display:none}
   .nav:has(.long) .brand span{display:none}
@@ -259,11 +289,11 @@ a.name:hover,button.name:hover{text-decoration:underline;text-underline-offset:3
   .pick{flex-wrap:wrap}
   /* tables fold into ruled rows */
   .fold thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .fold,.fold tbody{display:block}
+  .fold,.fold :is(tbody,tfoot){display:block}
   .fold .flag{white-space:normal}
   .fold tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px;padding:16px 0;border-bottom:1px solid var(--border)}
   .fold :is(th,td),.fold :is(th,td).num+:is(th,td):not(.num){border:0;padding:0;text-align:left!important}
-  .fold tbody th,.fold td.full{grid-column:1/-1}
+  .fold :is(tbody,tfoot) th,.fold td.full{grid-column:1/-1}
   .fold td[data-l]::before{content:attr(data-l);display:block;color:var(--muted-foreground);font-size:14px}
   .kbar span{width:auto}
   .tabs{overflow-x:auto;margin-right:calc(var(--pad)*-1);scrollbar-width:none;padding-right:20px}
@@ -284,6 +314,11 @@ a.name:hover,button.name:hover{text-decoration:underline;text-underline-offset:3
   .cell::before{content:"";position:absolute;left:11px;top:calc(50% - 7px);width:14px;height:14px;border-radius:4px;background:var(--c)}
   .detail{padding-top:18px;display:flex;flex-direction:column}.detail>h2:first-child{order:2;margin-top:28px}.bowl{order:3;margin-bottom:0}
   .modal-foot .btn{flex:1}
+  .split,.two{grid-template-columns:minmax(0,1fr)}
+  .split,.stack{padding-top:26px}.split{gap:34px}
+  .three{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .lines .row{grid-template-columns:minmax(0,1fr)}
+  .lines .acts{justify-content:flex-start}
   .login{grid-template-columns:minmax(0,1fr);min-height:0}
   .login-side{border-radius:0 0 32px 32px;padding:20px var(--pad) 26px;gap:22px}
   .login-side .art{display:none}

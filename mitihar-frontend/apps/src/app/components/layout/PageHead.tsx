@@ -40,6 +40,22 @@ export function PageHead({ title, sub, action, big, aside, back, facts, tabs, to
   );
 }
 
+/** The tabs at the bottom of the header: pass them as `tabs`. */
+export function Tabs<T extends string>({ label, options, value, onChange }: {
+  label: string;
+  options: readonly (readonly [T, string])[];
+  value: T;
+  onChange: (value: T) => void;
+}) {
+  return (
+    <nav className="tabs" aria-label={label}>
+      {options.map(([v, text]) => (
+        <button key={v} type="button" aria-current={v === value ? 'page' : undefined} onClick={() => onChange(v)}>{text}</button>
+      ))}
+    </nav>
+  );
+}
+
 export function Today({ facts }: { facts: [string, React.ReactNode][] }) {
   return (
     <div className="today">

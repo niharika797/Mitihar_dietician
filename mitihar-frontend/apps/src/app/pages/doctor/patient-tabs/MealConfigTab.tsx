@@ -1,287 +1,129 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Loader2, X, Search, CheckCircle, RotateCcw } from 'lucide-react';
-import { doctorApi, DishPreference, FoodItemSummary } from '../../../../lib/doctorApi';
+import { DishPreference, doctorApi } from '../../../../lib/doctorApi';
+import { apiError } from '../../../../lib/apiError';
 import { qk } from '../../../../lib/queryKeys';
+import { Field, Loading, Problem, SearchInput } from '../../../components/ui/bits';
 import { Button } from '../../../components/ui/Button';
-import { Card } from '../../../components/ui/Card';
+import { firstName, kcal, slotLabel } from '../../../lib/labels';
 
-interface MealConfigTabProps {
-  patientId: number;
-}
+const MEALS = ['Breakfast', 'Lunch', 'Dinner'] as const;
+type Split = Record<typeof MEALS[number], number>;
+const PLANNED = 85;   // the server's rule: the other 15% stays free
 
-function useDebounce(value: string, delay: number): string {
-  const [debounced, setDebounced] = useState(value);
+export function MealConfigTab({ patientId, patientName }: { patientId: number; patientName: string }) {
+  const queryClient = useQueryClient();
+  const first = firstName(patientName);
+  const [split, setSplit] = useState<Split>({ Breakfast: 25, Lunch: 35, Dinner: 25 });
+
+  const { data: config, isLoading, isError, refetch } = useQuery({
+    queryKey: qk.patientMealConfig(patientId),
+    queryFn: () => doctorApi.getMealConfig(patientId),
+  });
+  const saved = config?.meal_split;
   useEffect(() => {
-    const t = setTimeout(() => setDebounced(value), delay);
-    return () => clearTimeout(t);
-  }, [value, delay]);
-  return debounced;
-}
+    if (saved) setSplit({ Breakfast: saved.Breakfast, Lunch: saved.Lunch, Dinner: saved.Dinner });
+  }, [saved?.Breakfast, saved?.Lunch, saved?.Dinner]);
 
-// ── Dish search + pin/block section ─────────────────────────────────────────
-
-interface DishSectionProps {
-  patientId: number;
-  type: 'pin' | 'block';
-  title: string;
-  subtext: string;
-  dishes: DishPreference[];
-  emptyMsg: string;
-  onChanged: () => void;
-}
-
-function DishSection({ patientId, type, title, subtext, dishes, emptyMsg, onChanged }: DishSectionProps) {
-  const [search, setSearch] = useState('');
-  const debouncedSearch = useDebounce(search, 300);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-
-  const { data: results = [] } = useQuery({
-    queryKey: qk.recipes({ search: debouncedSearch, _section: type }),
-    queryFn: () => doctorApi.browseRecipes({ search: debouncedSearch }),
-    enabled: debouncedSearch.length > 1,
-  });
-
-  const addMutation = useMutation({
-    mutationFn: (food_id: number) =>
-      type === 'pin' ? doctorApi.pinDish(patientId, food_id) : doctorApi.blockDish(patientId, food_id),
-    onSuccess: () => {
-      onChanged();
-      setSearch('');
-      setDropdownOpen(false);
-      toast.success(type === 'pin' ? 'Dish pinned' : 'Dish blocked');
+  const save = useMutation({
+    mutationFn: (next: Split | null) => doctorApi.patchMealConfig(patientId, { meal_split: next, regenerate_plan: true }),
+    onSuccess: result => {
+      // Covers the settings and the plan: their keys start with the patient's
+      queryClient.invalidateQueries({ queryKey: qk.patient(patientId) });
+      queryClient.invalidateQueries({ queryKey: qk.pendingApprovals() });
+      queryClient.invalidateQueries({ queryKey: ['doctor', 'patients'] });
+      if (result.plan_regenerated) toast.success('Saved, and a new plan is ready');
+      else toast.error(`Saved, but no new plan was made${result.error ? `: ${result.error}` : ''}`);
     },
-    onError: () => toast.error('Failed to update preference'),
+    onError: err => toast.error(apiError(err, 'The settings were not saved. Please try again.')),
   });
 
-  const removeMutation = useMutation({
-    mutationFn: (food_id: number) =>
-      type === 'pin' ? doctorApi.unpinDish(patientId, food_id) : doctorApi.unblockDish(patientId, food_id),
-    onSuccess: () => {
-      onChanged();
-      toast.success(type === 'pin' ? 'Dish unpinned' : 'Dish unblocked');
-    },
-    onError: () => toast.error('Failed to remove preference'),
-  });
+  if (isLoading) return <Loading what="Loading meal settings" />;
+  if (isError || !config) return <Problem onRetry={refetch}>Could not load the meal settings</Problem>;
 
-  const visible = results.slice(0, 10);
+  const total = split.Breakfast + split.Lunch + split.Dinner;
+  const refresh = () => queryClient.invalidateQueries({ queryKey: qk.patientMealConfig(patientId) });
 
   return (
-    <div>
-      <h2 className="text-lg font-semibold text-foreground">{title}</h2>
-      <p className="text-sm text-muted-foreground mt-0.5 mb-4">{subtext}</p>
-
-      <Card className="mb-3">
-        {dishes.length === 0 ? (
-          <p className="text-sm text-muted-foreground py-5 text-center">{emptyMsg}</p>
-        ) : (
-          <ul className="divide-y divide-border">
-            {dishes.map(d => (
-              <li key={d.food_id} className="flex items-center justify-between px-4 py-3">
-                <div>
-                  <p className="text-sm font-medium text-foreground">{d.recipe_name}</p>
-                  <p className="text-xs text-muted-foreground">{d.calories_per_serving} kcal · {d.slot_type}</p>
-                </div>
-                <button
-                  onClick={() => removeMutation.mutate(d.food_id)}
-                  disabled={removeMutation.isPending}
-                  className="p-1 text-muted-foreground hover:text-destructive transition-colors rounded"
-                >
-                  <X size={14} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </Card>
-
-      <div className="relative">
-        <div className="flex items-center gap-2 border border-border rounded-md px-3 bg-card">
-          <Search size={14} className="text-muted-foreground flex-shrink-0" />
-          <input
-            type="text"
-            value={search}
-            onChange={e => { setSearch(e.target.value); setDropdownOpen(true); }}
-            onFocus={() => search.length > 1 && setDropdownOpen(true)}
-            onBlur={() => setTimeout(() => setDropdownOpen(false), 150)}
-            placeholder={`Search and ${type} a dish…`}
-            className="flex-1 h-9 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none bg-transparent"
-          />
-        </div>
-
-        {dropdownOpen && debouncedSearch.length > 1 && visible.length > 0 && (
-          <div className="absolute top-full left-0 right-0 mt-1 bg-card border border-border rounded-lg shadow-[var(--shadow-modal)] z-10 max-h-48 overflow-y-auto">
-            {visible.map((r: FoodItemSummary) => (
-              <button
-                key={r.id}
-                onMouseDown={() => addMutation.mutate(r.id)}
-                disabled={addMutation.isPending}
-                className="w-full flex items-center justify-between px-4 py-2.5 text-left hover:bg-brand-50 transition-colors disabled:opacity-50"
-              >
-                <div>
-                  <p className="text-sm text-foreground">{r.recipe_name}</p>
-                  <p className="text-xs text-muted-foreground">{r.cal_per_serving} kcal · {r.slot_type}</p>
-                </div>
-                {r.is_verified && (
-                  <CheckCircle size={14} className="text-primary flex-shrink-0 ml-2" />
-                )}
-              </button>
+    <div className="stack">
+      <section className="narrow">
+        <h2>Calories for each meal</h2>
+        <p className="muted">Share the day between the three meals. They must add up to {PLANNED}%. The other 15% is left for drinks and extras.</p>
+        <form className="form" style={{ marginTop: 14 }} onSubmit={e => { e.preventDefault(); save.mutate(split); }}>
+          <div className="three">
+            {MEALS.map(m => (
+              <Field key={m} id={`split-${m}`} label={`${m} (%)`}>
+                <input id={`split-${m}`} className="inp" type="number" min={1} max={83} value={split[m]} aria-invalid={total !== PLANNED}
+                  onChange={e => setSplit(s => ({ ...s, [m]: Math.max(1, Math.min(83, Math.round(Number(e.target.value)) || 1)) }))} />
+              </Field>
             ))}
           </div>
-        )}
+          <p role="status" className={total === PLANNED ? 'muted' : 'err'}>
+            {total === PLANNED ? `Total ${total}%` : `Total ${total}%. ${total > PLANNED ? 'Take away' : 'Add'} ${Math.abs(total - PLANNED)}% to reach ${PLANNED}%.`}
+          </p>
+          <div className="inline">
+            <Button type="submit" variant="primary" busy={save.isPending} disabled={total !== PLANNED}>Save and make a new plan</Button>
+            <Button variant="outline" disabled={save.isPending} onClick={() => save.mutate(null)}>Use the usual split</Button>
+          </div>
+          <p className="hint">The new plan replaces the one {first} has now, and waits for your approval.</p>
+        </form>
+      </section>
+      <div className="split" style={{ paddingTop: 0 }}>
+        <DishList patientId={patientId} type="pin" title="Dishes to prefer" about="New plans choose these first."
+          dishes={config.pinned_dishes} onChanged={refresh} />
+        <DishList patientId={patientId} type="block" title="Dishes to leave out" about="New plans never use these."
+          dishes={config.blocked_dishes} onChanged={refresh} />
       </div>
     </div>
   );
 }
 
-// ── Main tab ─────────────────────────────────────────────────────────────────
-
-export function MealConfigTab({ patientId }: MealConfigTabProps) {
-  const queryClient = useQueryClient();
-
-  const [bfPct, setBfPct] = useState(25);
-  const [luPct, setLuPct] = useState(35);
-  const [diPct, setDiPct] = useState(25);
-
-  const total = bfPct + luPct + diPct;
-  const isValid = total === 85;
-
-  const { data: config, isLoading } = useQuery({
-    queryKey: qk.patientMealConfig(patientId),
-    queryFn: () => doctorApi.getMealConfig(patientId),
-  });
-
+function DishList({ patientId, type, title, about, dishes, onChanged }: {
+  patientId: number; type: 'pin' | 'block'; title: string; about: string; dishes: DishPreference[]; onChanged: () => void;
+}) {
+  const [search, setSearch] = useState('');
+  const [debounced, setDebounced] = useState('');
   useEffect(() => {
-    if (config?.meal_split) {
-      setBfPct(config.meal_split.Breakfast);
-      setLuPct(config.meal_split.Lunch);
-      setDiPct(config.meal_split.Dinner);
-    }
-  }, [config?.meal_split?.Breakfast, config?.meal_split?.Lunch, config?.meal_split?.Dinner]);
+    const t = setTimeout(() => setDebounced(search.trim()), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  const searching = debounced.length > 1;
 
-  const saveMutation = useMutation({
-    mutationFn: (split: { Breakfast: number; Lunch: number; Dinner: number } | null) =>
-      doctorApi.patchMealConfig(patientId, { meal_split: split, regenerate_plan: true }),
-    onSuccess: result => {
-      queryClient.invalidateQueries({ queryKey: qk.patientMealConfig(patientId) });
-      if (result.plan_regenerated) toast.success('Saved, and a new plan is ready');
-      else toast.error(`Saved, but no new plan was made${result.error ? `: ${result.error}` : ''}`);
-      queryClient.invalidateQueries({ queryKey: qk.patientPlan(patientId) });
-      queryClient.invalidateQueries({ queryKey: qk.weeklyPlan(patientId) });
-      queryClient.invalidateQueries({ queryKey: qk.pendingApprovals() });
-    },
-    onError: (err: unknown) => {
-      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      toast.error(detail ?? 'Failed to save config');
-    },
+  const { data: results = [], isFetching, isError } = useQuery({
+    queryKey: qk.recipes({ search: debounced }),
+    queryFn: () => doctorApi.browseRecipes({ search: debounced }),
+    enabled: searching,
+  });
+  const add = useMutation({
+    mutationFn: (id: number) => (type === 'pin' ? doctorApi.pinDish(patientId, id) : doctorApi.blockDish(patientId, id)),
+    onSuccess: () => { onChanged(); setSearch(''); setDebounced(''); toast.success('Dish added'); },
+    onError: () => toast.error('The dish was not added. Please try again.'),
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => (type === 'pin' ? doctorApi.unpinDish(patientId, id) : doctorApi.unblockDish(patientId, id)),
+    onSuccess: () => { onChanged(); toast.success('Dish removed'); },
+    onError: () => toast.error('The dish was not removed. Please try again.'),
   });
 
-  const invalidateMealConfig = () =>
-    queryClient.invalidateQueries({ queryKey: qk.patientMealConfig(patientId) });
-
-  if (isLoading) {
-    return (
-      <div className="flex justify-center py-12">
-        <Loader2 size={20} className="animate-spin text-primary" />
-      </div>
-    );
-  }
+  const row = (id: number, name: string, slot: string, cal: number, button: React.ReactNode) => (
+    <li className="row" key={id}><div><b>{name}</b><div className="muted">{slotLabel(slot)}, {kcal(cal)} kcal</div></div>{button}</li>
+  );
+  const shown = results.filter(r => !dishes.some(d => d.food_id === r.id)).slice(0, 10);
 
   return (
-    <div className="max-w-2xl space-y-8">
-      {/* Section 1: TDEE Split */}
-      <div>
-        <h2 className="text-lg font-semibold text-foreground">Calorie Distribution</h2>
-        <p className="text-sm text-muted-foreground mt-0.5 mb-4">
-          Adjusts how daily calories are split. Total must equal 85% — the remaining 15% is the passive buffer.
-        </p>
-
-        <Card className="p-5 space-y-4">
-          <div className="grid grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-secondary-foreground mb-1">Breakfast %</label>
-              <input
-                type="number"
-                min={1}
-                max={83}
-                value={bfPct}
-                onChange={e => setBfPct(Math.max(1, Math.min(83, Number(e.target.value) || 1)))}
-                className="w-full h-9 px-3 border border-border rounded-md text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-secondary-foreground mb-1">Lunch %</label>
-              <input
-                type="number"
-                min={1}
-                max={83}
-                value={luPct}
-                onChange={e => setLuPct(Math.max(1, Math.min(83, Number(e.target.value) || 1)))}
-                className="w-full h-9 px-3 border border-border rounded-md text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-secondary-foreground mb-1">Dinner %</label>
-              <input
-                type="number"
-                min={1}
-                max={83}
-                value={diPct}
-                onChange={e => setDiPct(Math.max(1, Math.min(83, Number(e.target.value) || 1)))}
-                className="w-full h-9 px-3 border border-border rounded-md text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:border-transparent"
-              />
-            </div>
-          </div>
-
-          <p className={`text-sm font-medium ${isValid ? 'text-primary' : 'text-destructive'}`}>
-            Total: {total}% + 15% buffer = 100%
-            {isValid ? ' ✓ Valid' : ' — Must equal 85%'}
-          </p>
-
-          <div className="flex items-center gap-4">
-            <Button
-              variant="primary"
-              size="md"
-              onClick={() => saveMutation.mutate({ Breakfast: bfPct, Lunch: luPct, Dinner: diPct })}
-              disabled={!isValid || saveMutation.isPending}
-            >
-              {saveMutation.isPending && <Loader2 size={14} className="animate-spin" />}
-              Save &amp; Regenerate Plan
-            </Button>
-            <button
-              onClick={() => saveMutation.mutate(null)}
-              disabled={saveMutation.isPending}
-              className="flex items-center gap-1.5 text-sm text-muted-foreground hover:text-secondary-foreground transition-colors disabled:opacity-40"
-            >
-              <RotateCcw size={14} />
-              Reset to Default
-            </button>
-          </div>
-        </Card>
-      </div>
-
-      {/* Section 2: Pinned Dishes */}
-      <DishSection
-        patientId={patientId}
-        type="pin"
-        title="Always Include"
-        subtext="These dishes will be prioritized in this patient's next generated plan."
-        dishes={config?.pinned_dishes ?? []}
-        emptyMsg="No pinned dishes yet."
-        onChanged={invalidateMealConfig}
-      />
-
-      {/* Section 3: Blocked Dishes */}
-      <DishSection
-        patientId={patientId}
-        type="block"
-        title="Never Show"
-        subtext="These dishes will never appear in this patient's generated plan."
-        dishes={config?.blocked_dishes ?? []}
-        emptyMsg="No blocked dishes yet."
-        onChanged={invalidateMealConfig}
-      />
-    </div>
+    <section>
+      <h2>{title}</h2>
+      <p className="muted">{about}</p>
+      <div className="bar"><SearchInput label={type === 'pin' ? 'Find a dish to prefer' : 'Find a dish to leave out'} value={search} onChange={setSearch} busy={isFetching} /></div>
+      {searching ? (
+        isError ? <p className="err">Could not search. Please try again.</p>
+          : shown.length === 0 ? (isFetching ? null : <p className="muted">No other dish matches.</p>)
+          : <ul className="lines">{shown.map(r => row(r.id, r.recipe_name, r.slot_type, r.cal_per_serving,
+              <Button size="sm" disabled={add.isPending} aria-label={`Add ${r.recipe_name}`} onClick={() => add.mutate(r.id)}>Add</Button>))}</ul>
+      ) : dishes.length === 0 ? <p className="muted">None yet.</p>
+        : <ul className="lines">{dishes.map(d => row(d.food_id, d.recipe_name, d.slot_type, d.calories_per_serving,
+            <Button size="sm" variant="danger" disabled={remove.isPending} aria-label={`Remove ${d.recipe_name}`} onClick={() => remove.mutate(d.food_id)}>Remove</Button>))}</ul>}
+    </section>
   );
 }

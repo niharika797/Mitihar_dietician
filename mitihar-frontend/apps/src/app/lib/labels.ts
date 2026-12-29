@@ -55,6 +55,22 @@ export const actionLabel = named({
 
 export const entityLabel = named({ food_item: 'Dish' });
 
+/** The server's "avoid" tags, without the "avoid_" part. */
+export const CONDITIONS: Record<string, string> = {
+  diabetes: 'Diabetes', hypertension: 'High blood pressure', highchol: 'High cholesterol', pcos: 'PCOS',
+  hypothyroid: 'Underactive thyroid', hyperthyroid: 'Overactive thyroid', heart: 'Heart disease', kidney: 'Kidney disease',
+  fattyliver: 'Fatty liver', ibs: 'IBS', gluten: 'Gluten allergy', gout: 'Gout',
+};
+/** Why a dish is unsafe. The server sends "allergy: dairy", "diet: Vegetarian dish" or "condition: diabetes". */
+export function conflictLabel(raw: string) {
+  const [kind, ...rest] = raw.split(': ');
+  const what = rest.join(': ');
+  if (kind === 'allergy') return `Contains ${what}, an allergy`;
+  if (kind === 'condition') return `Not good with: ${CONDITIONS[what] ?? words(what)}`;
+  if (kind === 'diet') return `Does not fit the diet: ${what}`;
+  return raw;
+}
+
 // ── Dates ────────────────────────────────────────────────────────────────────
 const DAY = 86_400_000;
 /** A date without a time means that day here, not midnight in London. */
@@ -70,6 +86,10 @@ export function dateLabel(iso: string | null | undefined, options: Intl.DateTime
 /** Whole days of access left, or null when there is no end date. 0 or less = ended. */
 export const daysLeft = (expiry: string | null) =>
   expiry ? Math.ceil((new Date(expiry).getTime() - Date.now()) / DAY) : null;
+
+/** Days of access a patient has left: 0 = ended, null = never started. */
+export const accessDays = (p: { token_1_active: boolean; token_1_expiry: string | null }) =>
+  p.token_1_active ? daysLeft(p.token_1_expiry) : p.token_1_expiry ? 0 : null;
 
 /** Calendar days since a date: 0 = today. */
 export const daysSince = (iso: string) => {
